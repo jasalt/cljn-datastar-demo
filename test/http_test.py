@@ -1,0 +1,89 @@
+"""Exercise the compiled ClojureNative binaries over real HTTP/1.1 connections."""
+from contextlib import contextmanager
+from http.client import HTTPConnection
+from subprocess import Popen
+from time import monotonic, sleep
+from urllib.parse import urlencode
+
+
+@contextmanager
+def server(name, port):
+    with Popen([f'target/{name}']) as proc:
+        try:
+            for _ in range(100):
+                assert proc.poll() is None, f'{name} exited during startup'
+                try:
+                    conn = HTTPConnection('127.0.0.1', port, timeout=4)
+                    conn.connect()
+                    conn.close()
+                    break
+                except ConnectionRefusedError:
+                    sleep(.05)
+            else:
+                raise TimeoutError('server did not start')
+            yield port
+        finally:
+            proc.terminate()
+            try:
+                assert proc.wait(timeout=8) == 0
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+
+
+@contextmanager
+def request(port, path, status=200, method='GET', body=None):
+    conn = HTTPConnection('127.0.0.1', port, timeout=4)
+    try:
+        conn.request(method, path, body, {'Accept-Encoding': 'gzip', 'X-Test': 'yes'})
+        with conn.getresponse() as res:
+            assert res.version == 11 and res.status == status, (path, res.status)
+            yield res
+    finally:
+        conn.close()
+
+
+with server('probe', 18081) as port:
+    with request(port, '/echo?q=one+two', method='POST', body='abc') as res:
+        data = res.read().decode()
+        for field in [':request-method :post', ':uri "/echo"', ':protocol "HTTP/1.1"',
+                      ':query-string "q=one+two"', '"q" "one two"', '"x-test" "yes"', ':body "abc"']:
+            assert field in data, data
+    with request(port, '/error', 500) as res:
+        assert res.read() == b'Internal server error'
+    with request(port, '/stream') as res:
+        assert res.read() == b'data: one\n\ndata: two\n\n'
+
+
+def endpoint(signals):
+    return '/hello-world?' + urlencode({'datastar': signals})
+
+
+with server('core', 8080) as port:
+    for path in ['/missing', '/hello-world/']:
+        with request(port, path, 404):
+            pass
+    for raw in ['{', '[]', '{"delay":-1}', '{"delay":501}', '{"delay":"50"}', '{"delay":0.5}']:
+        with request(port, endpoint(raw), 400) as res:
+            assert res.getheader('Content-Type') == 'text/plain'
+    for _ in range(2):
+        with request(port, '/hello-world') as res:
+            assert res.getheader('Content-Type') == 'text/event-stream'
+            assert res.getheader('Transfer-Encoding') == 'chunked'
+            assert res.getheader('Cache-Control') == 'no-cache'
+            assert not res.getheader('Content-Encoding')
+            assert res.readline() == b'event: datastar-patch-elements\n'
+            start = monotonic()
+            with request(port, '/') as home:
+                assert b'data-bind:delay' in home.read()
+            data = res.read()
+            assert monotonic() - start > .5, 'events were buffered'
+            assert data.count(b'data: elements ') == 13
+            assert data.endswith(b'Hello, world!</div>\n\n')
+    # More disconnects than workers: leaked producers would stall the next GET.
+    for _ in range(12):
+        with request(port, endpoint('{"delay":500}')) as res:
+            assert res.readline().startswith(b'event: ')
+    with request(port, endpoint('{"delay":0}')) as res:
+        assert res.read().count(b'data: elements ') == 13
+print('HTTP integration tests passed')

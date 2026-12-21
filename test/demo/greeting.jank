@@ -1,0 +1,8 @@
+(ns demo.greeting
+  (:require [demo.core :as app]))
+
+(defn -main [& args]
+  (let [writes (atom 0)]
+    (assert (false? (app/greet! (fn [_] (< (swap! writes inc) 2)) 0)))
+    (assert (= 2 @writes)))
+  (println "Greeting cancellation test passed"))
