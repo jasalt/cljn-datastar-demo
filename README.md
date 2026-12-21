@@ -30,11 +30,11 @@ Alternatively, `lein compile --name lein-demo` uses the commons native build via
 ./test/run
 ```
 
-Requires Python 3 and free loopback ports 8080 and 18081. Tests cover signal decoding, exact event bytes, cancellation, HTTP mapping, error responses, incremental delivery, a concurrent request, repeated disconnects and shutdown. The browser check above is separate.
+Requires Python 3 and free loopback ports 7331, 8080 and 18081. If `datastar-sdk-tests` is on `PATH`, in `~/go/bin` or set as `DATASTAR_SDK_TESTS`, the run ends with Datastar's cross-SDK golden suite against `test/demo/sdk.jank`; install it with `go install github.com/starfederation/datastar/sdk/tests/cmd/datastar-sdk-tests@latest`. Other tests cover signal decoding, exact event bytes, cancellation, HTTP mapping, error responses, incremental delivery, a concurrent request, repeated disconnects and shutdown. The browser check above is separate.
 
 ## Design
 
-- `src/demo/core.jank` routes `GET /` and `GET /hello-world`. Missing delay defaults to 100 ms. Invalid signals return 400 before streaming starts.
-- `src/demo/datastar.jank` follows the [datastar-clojure Hello World example](https://github.com/starfederation/datastar-clojure/tree/6326a636a6e087e90179ff21e89772482c10dc07/examples/hello-world). It implements GET signals and default ID-based `patch-elements!`, not the complete SDK.
-- `src/demo/http.jank` converts requests to maps and accepts `{:status ... :headers ... :body ...}`. Body is a string or `(http/stream producer)`. Headers use lowercase request keys. Duplicate field names collapse to a single value.
+- `src/demo/core.jank` routes `GET /` (and `HEAD`) and `GET`/`POST /hello-world`. Missing delay defaults to 100 ms. Invalid signals return 400 before streaming starts.
+- `src/demo/datastar.jank` follows the [datastar-clojure Hello World example](https://github.com/starfederation/datastar-clojure/tree/6326a636a6e087e90179ff21e89772482c10dc07/examples/hello-world). It ports the SDK's event API: `patch-elements!`, `patch-elements-seq!`, `remove-element!`, `patch-signals!`, `execute-script!`, `console-log!`, `console-error!`, `redirect!`, all options, `id`/`retry`, action helpers and `read-signals` (query for GET/DELETE, body otherwise). Script attributes and bodies are inserted verbatim, as in the SDK; the console and redirect helpers JSON-escape their argument.
+- `src/demo/http.jank` converts requests to maps and accepts `{:status ... :headers ... :body ...}`. Body is a string or `(http/stream producer)`. Headers use lowercase keys, with repeats joined by `, `. `:query-params` and, for URL-encoded bodies, `:form-params` are separate; repeated names give a vector.
 - `src/demo/server.hpp` owns httplib callbacks, GC registration and rooting. A producer runs synchronously on one worker and gets a scoped `send!` function. Stop on a false write. Return true to finish normally or false to abort; never retain the writer. Each open stream occupies one of eight workers. This is a local demo, not a broadcast server.
