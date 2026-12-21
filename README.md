@@ -42,6 +42,8 @@ Requires Python 3 and free loopback ports 7331, 8080 and 18081. If `datastar-sdk
 
 ## Limits of the blocking server
 
+See the [REPL transport comparison](spike/README.md) for separate, runnable libevent, RESTinio and Boost.Beast experiments.
+
 The tag `blocking-httplib` marks this design. cpp-httplib dedicates a blocking worker to each connection, with no event-loop mode, so:
 
 - Each open stream holds a worker until it closes.
