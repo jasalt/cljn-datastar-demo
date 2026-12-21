@@ -203,7 +203,18 @@
               (catch cpp/std.exception _ nil)
               (catch cpp/jank.runtime.object_ref _ nil)))))
 
-(defn ->sse-response [_request {:keys [on-open]}]
+(defn ->sse-response
+  "`on-open` receives the SSE generator, which stays open after it returns:
+   keep it to send from other threads, and end it with `close-sse!`."
+  [_request {:keys [on-open on-close]}]
   {:status 200
    :headers {"Content-Type" "text/event-stream" "Cache-Control" "no-cache"}
-   :body (http/stream on-open)})
+   :body (http/stream {:on-open on-open :on-close on-close})})
+
+(defn close-sse!
+  "Ends the stream after already queued events. True if it was open."
+  [sse]
+  (sse))
+
+(defmacro with-open-sse [sse & body]
+  `(try ~@body (finally (close-sse! ~sse))))

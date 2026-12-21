@@ -33,7 +33,7 @@
 (defn handler [request]
   (if-let [signals (and (= "/test" (:uri request)) (d*/read-signals request))]
     (d*/->sse-response request
-      {:on-open (fn [sse] (every? #(send-event! sse %) (get signals "events")))})
+      {:on-open (fn [sse] (d*/with-open-sse sse (every? #(send-event! sse %) (get signals "events"))))})
     {:status 404 :headers {"Content-Type" "text/plain"} :body "Not found"}))
 
 (defn -main [& args]

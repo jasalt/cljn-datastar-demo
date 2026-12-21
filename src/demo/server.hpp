@@ -1,8 +1,13 @@
 #pragma once
 #include <httplib.h>
 #include <gc/gc.h>
+#include <atomic>
+#include <condition_variable>
 #include <csignal>
+#include <deque>
 #include <iostream>
+#include <mutex>
+#include <unordered_map>
 
 namespace demo_http {
 using jank::runtime::object_ref;
@@ -29,16 +34,13 @@ struct worker_scope {
   ~worker_scope() { if (registered) GC_unregister_my_thread(); }
 };
 
-// A handler and its producer run synchronously. No borrowed pointers cross
-// the language boundary, and only the active callback can write.
+// The handler runs synchronously; these point at the active httplib response.
 inline thread_local httplib::Response *response = nullptr;
-inline thread_local httplib::DataSink *sink = nullptr;
 inline void status(int n) { response->status = n; }
 inline void header(std::string key, std::string value) { response->set_header(key, value); }
 inline void body(std::string text) { response->body = std::move(text); }
-inline bool emit(std::string bytes) {
-  return sink && sink->is_writable() && sink->write(bytes.data(), bytes.size());
-}
+
+inline volatile std::sig_atomic_t stopping = 0;
 
 // Errors go to stderr. The response never leaks details to the client.
 inline void log_error(httplib::Request const &req, char const *phase) {
@@ -50,6 +52,140 @@ inline void log_error(httplib::Request const &req, char const *phase) {
   catch (...) {}
   std::cerr << "[demo.http] " << phase << " failed for " << req.method << ' ' << req.target
             << ": " << what << std::endl;
+}
+
+// One open SSE response. The httplib worker that owns it writes directly;
+// any other thread appends to `queue`, which the owner drains. jank code only
+// ever sees the integer id, so no GC object refers to native state.
+struct stream_state {
+  std::mutex m;
+  std::condition_variable cv;
+  std::deque<std::string> queue;
+  size_t queued_bytes = 0;
+  bool closed = false;
+  bool failed = false; // client gone or write failed: abort instead of ending cleanly
+  std::thread::id owner = std::this_thread::get_id();
+  httplib::DataSink *sink;
+  explicit stream_state(httplib::DataSink &out) : sink(&out) {}
+};
+
+// Only the owner calls this, so writes stay ordered without holding m during
+// a slow socket write.
+inline bool drain(stream_state &s) {
+  for (;;) {
+    std::string bytes;
+    {
+      std::lock_guard lock(s.m);
+      if (s.failed) return false;
+      if (s.queue.empty()) return true;
+      bytes = std::move(s.queue.front());
+      s.queue.pop_front();
+      s.queued_bytes -= bytes.size();
+    }
+    if (!s.sink->is_writable() || !s.sink->write(bytes.data(), bytes.size())) {
+      std::lock_guard lock(s.m);
+      s.closed = s.failed = true;
+      s.queue.clear();
+      s.queued_bytes = 0;
+      return false;
+    }
+  }
+}
+
+inline std::mutex streams_mutex;
+inline std::unordered_map<std::int64_t, std::shared_ptr<stream_state>> streams;
+inline std::int64_t next_stream_id = 0;
+inline size_t max_queued_bytes = 1 << 20;
+
+inline std::shared_ptr<stream_state> find_stream(std::int64_t id) {
+  std::lock_guard lock(streams_mutex);
+  auto it = streams.find(id);
+  return it == streams.end() ? nullptr : it->second;
+}
+
+// False once the stream is closed, the client is gone, the server is
+// stopping (within 200 ms) or a slow client has more than max_queued_bytes pending (which
+// also closes it). From other threads, true means queued, not delivered.
+inline bool send(std::int64_t id, std::string bytes) {
+  auto s = find_stream(id);
+  if (!s) return false;
+  {
+    std::lock_guard lock(s->m);
+    if (s->closed || stopping) return false;
+    if (s->queued_bytes + bytes.size() > max_queued_bytes) {
+      s->closed = s->failed = true;
+      s->cv.notify_one();
+      return false;
+    }
+    s->queued_bytes += bytes.size();
+    s->queue.push_back(std::move(bytes));
+    s->cv.notify_one();
+  }
+  return std::this_thread::get_id() != s->owner || drain(*s);
+}
+
+// Ends the response after already queued events. True if it was open.
+inline bool close(std::int64_t id) {
+  auto s = find_stream(id);
+  if (!s) return false;
+  std::lock_guard lock(s->m);
+  bool was_open = !s->closed;
+  s->closed = true;
+  s->cv.notify_one();
+  return was_open;
+}
+
+inline bool is_open(std::int64_t id) {
+  auto s = find_stream(id);
+  if (!s) return false;
+  std::lock_guard lock(s->m);
+  return !s->closed && !stopping;
+}
+
+// Runs on the httplib worker for the whole response: on-open, then deliver
+// queued events until close-sse!, disconnect or failure, then on-close.
+// `run` is the jank callback from demo.http: (run id true) opens, (run id false) closes.
+inline bool run_stream(object_ref run, httplib::Request const &req, httplib::DataSink &out) {
+  using namespace std::chrono_literals;
+  auto s = std::make_shared<stream_state>(out);
+  std::int64_t id;
+  {
+    std::lock_guard lock(streams_mutex);
+    id = ++next_stream_id;
+    streams.emplace(id, s);
+  }
+  auto fail = [&] {
+    std::lock_guard lock(s->m);
+    s->closed = s->failed = true;
+    s->queue.clear();
+    s->queued_bytes = 0;
+  };
+  try { run.call(make_box(id), make_box(true)); }
+  catch (...) { log_error(req, "stream"); fail(); }
+  for (;;) {
+    if (!drain(*s)) break;
+    std::unique_lock lock(s->m);
+    if (s->failed || (s->closed && s->queue.empty())) break;
+    if (stopping) { s->closed = s->failed = true; break; }
+    bool woke = s->cv.wait_for(lock, 200ms, [&] { return s->closed || !s->queue.empty(); });
+    lock.unlock();
+    // An idle stream only learns about a disconnect by checking.
+    if (!woke && !out.is_writable()) fail();
+  }
+  bool ok;
+  {
+    std::lock_guard lock(s->m);
+    s->closed = true;
+    ok = !s->failed;
+  }
+  {
+    std::lock_guard lock(streams_mutex);
+    streams.erase(id);
+  }
+  try { run.call(make_box(id), make_box(false)); }
+  catch (...) { log_error(req, "on-close"); }
+  if (ok) out.done();
+  return ok;
 }
 
 // Ordered [name value] pairs; demo.http builds Ring-shaped maps from them.
@@ -94,20 +230,7 @@ inline void dispatch(object_ref handler, httplib::Request const &req, httplib::R
     auto type = res.get_header_value("Content-Type");
     res.headers.erase("Content-Type");
     res.set_chunked_content_provider(type,
-      [run = root(producer), &req](size_t, httplib::DataSink &out) {
-        try {
-          sink = &out;
-          auto result = run->call();
-          sink = nullptr;
-          if (!jank::runtime::truthy(result)) return false;
-          out.done();
-          return true;
-        } catch (...) {
-          sink = nullptr;
-          log_error(req, "stream");
-          return false;
-        }
-      });
+      [run = root(producer), &req](size_t, httplib::DataSink &out) { return run_stream(*run, req, out); });
   } catch (...) {
     response = nullptr;
     log_error(req, "handler");
@@ -117,7 +240,6 @@ inline void dispatch(object_ref handler, httplib::Request const &req, httplib::R
   }
 }
 
-inline volatile std::sig_atomic_t stopping = 0;
 inline void stop(int) { stopping = 1; }
 inline bool serve(object_ref handler, int port) {
   httplib::Server server;

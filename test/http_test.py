@@ -1,5 +1,6 @@
 """Exercise the compiled ClojureNative binaries over real HTTP/1.1 connections."""
-from contextlib import contextmanager
+import re
+from contextlib import ExitStack, contextmanager
 from http.client import HTTPConnection
 from subprocess import Popen
 from tempfile import TemporaryFile
@@ -74,6 +75,35 @@ with server('probe', 18081, probe_log) as port:
         assert res.read1() == b'data: one\n\n'
     with request(port, '/stream') as res:
         assert res.read() == b'data: one\n\ndata: two\n\n'
+    # Another thread writes and closes after on-open has returned.
+    with request(port, '/held') as res:
+        assert res.read() == b'data: 0\n\ndata: 1\n\ndata: 2\n\n'
+    # Concurrent writers on several threads keep each thread's order.
+    with ExitStack() as stack:
+        bursts = [stack.enter_context(request(port, '/burst')) for _ in range(3)]
+        for res in bursts:
+            last = {}
+            for t, i in re.findall(r'data: \{:t (\d), :i (\d+)', res.read().decode()):
+                t, i = int(t), int(i)
+                assert last.get(t, -1) == i - 1, (t, i)
+                last[t] = i
+            assert last == {t: 499 for t in range(4)}, last
+    with ExitStack() as stack:
+        for _ in range(3):
+            res = stack.enter_context(request(port, '/park'))
+            assert res.readline() == b'data: parked\n'
+        with request(port, '/closed') as res:
+            assert res.read() == b'0'
+    # Idle streams notice the disconnect and run on-close.
+    for _ in range(40):
+        with request(port, '/closed') as res:
+            if res.read() == b'3':
+                break
+        sleep(.05)
+    else:
+        raise AssertionError('on-close did not run for parked streams')
+    with request(port, '/park') as res:
+        res.readline()
 probe_log.seek(0)
 log = probe_log.read().decode()
 assert 'handler failed for GET /error' in log and 'handler boom' in log, log
@@ -120,4 +150,22 @@ with server('core', 8080) as port:
         assert res.read().count(b'data: elements ') == 13
     with request(port, '/hello-world', 400, method='POST', body='{"delay":900}'):
         pass
+
+# SIGTERM ends open streams promptly instead of waiting for them.
+with Popen(['target/core']) as proc:
+    for _ in range(100):
+        try:
+            conn = HTTPConnection('127.0.0.1', 8080, timeout=4)
+            conn.request('GET', endpoint('{"delay":500}'))
+            res = conn.getresponse()
+            break
+        except ConnectionRefusedError:
+            sleep(.05)
+    assert res.readline().startswith(b'event: ')
+    start = monotonic()
+    proc.terminate()
+    assert proc.wait(timeout=8) == 0
+    assert monotonic() - start < 1.5, monotonic() - start
+    assert res.read().count(b'data: elements ') < 13
+    conn.close()
 print('HTTP integration tests passed')

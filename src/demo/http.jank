@@ -2,11 +2,22 @@
   (:require [clojure.string :as str])
   (:include "demo/server.hpp"))
 
-(defn stream [produce]
-  {::produce produce})
+(defn stream
+  "A streaming body. `(on-open sse)` runs on the request's worker thread once
+   headers are sent; the response stays open after it returns, until `(sse)`
+   closes it, the client disconnects or the server stops. `(on-close sse)`
+   then runs on the same thread.
 
-(defn- emit! [chunk]
-  (cpp/demo_http.emit chunk))
+   `sse` is one function per response, so it can be kept in sets:
+   `(sse bytes)` writes, or queues when called from another thread, and
+   returns false once closed; `(sse)` closes, returning true if it was open."
+  [{:keys [on-open on-close]}]
+  {::stream {:on-open on-open :on-close on-close}})
+
+(defn- writer [id]
+  (fn
+    ([] (cpp/demo_http.close id))
+    ([bytes] (cpp/demo_http.send id bytes))))
 
 (defn- summarize
   "Rethrows `e` as a one-line string. Native traces are mostly httplib frames."
@@ -18,10 +29,15 @@
   (cpp/demo_http.status status)
   (doseq [[k v] headers]
     (cpp/demo_http.header k v))
-  (if-let [produce (and (map? body) (::produce body))]
-    (fn []
-      (try (produce emit!)
-           (catch cpp/jank.runtime.object_ref e (summarize e))))
+  (if-let [{:keys [on-open on-close]} (and (map? body) (::stream body))]
+    (let [sse (atom nil)]
+      ;; Called natively: (f id true) to open, (f id false) after closing.
+      (fn [id open?]
+        (try
+          (if open?
+            (when on-open (on-open (reset! sse (writer id))))
+            (when on-close (on-close (or @sse (writer id)))))
+          (catch cpp/jank.runtime.object_ref e (summarize e)))))
     (do (cpp/demo_http.body (or body "")) nil)))
 
 (defn params
@@ -53,6 +69,8 @@
                         (catch cpp/jank.runtime.object_ref e (summarize e)))]
       (respond! response))))
 
-(defn run-server [handler {:keys [port]}]
+(defn run-server
+  "Serves until SIGINT/SIGTERM, which also closes open streams."
+  [handler {:keys [port]}]
   (when-not (cpp/demo_http.serve (adapter handler) port)
     (throw (ex-info "HTTP server failed" {:port port}))))

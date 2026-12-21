@@ -52,7 +52,7 @@
   (let [signals (d*/read-signals request)
         ms (get signals "delay" 100)]
     (if (and signals (integer? ms) (<= 0 ms 500))
-      (d*/->sse-response request {:on-open #(greet! % ms)})
+      (d*/->sse-response request {:on-open (fn [sse] (d*/with-open-sse sse (greet! sse ms)))})
       {:status 400 :headers {"Content-Type" "text/plain"}
        :body "Expected JSON signals with an integer delay from 0 to 500 ms."})))
 

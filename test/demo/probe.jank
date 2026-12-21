@@ -1,18 +1,43 @@
 (ns demo.probe
   (:require [demo.http :as http]))
 
+(def closed (atom 0))
+
 (defn handle [req]
   (case (:uri req)
     "/stream" {:status 200 :headers {"Content-Type" "text/event-stream"}
-               :body (http/stream (fn [send!]
-                                    (when (send! "data: one\n\n")
-                                      (cpp/jank.runtime.sleep 250)
-                                      (send! "data: two\n\n"))))}
+               :body (http/stream {:on-open (fn [sse]
+                                              (when (sse "data: one\n\n")
+                                                (cpp/jank.runtime.sleep 250)
+                                                (sse "data: two\n\n"))
+                                              (sse))})}
+    ;; Written only from another thread after on-open returns.
+    "/held" {:status 200 :headers {"Content-Type" "text/event-stream"}
+             :body (http/stream {:on-open (fn [sse]
+                                            (future
+                                              (dotimes [i 3]
+                                                (cpp/jank.runtime.sleep 100)
+                                                (sse (str "data: " i "\n\n")))
+                                              (sse)))})}
+    ;; Several threads allocate and write at once, to stress GC and locking.
+    "/burst" {:status 200 :headers {"Content-Type" "text/event-stream"}
+              :body (http/stream
+                      {:on-open (fn [sse]
+                                  (let [writers (doall (for [t (range 4)]
+                                                         (future
+                                                           (dotimes [i 500]
+                                                             (sse (str "data: " (pr-str {:t t :i i :v (vec (range 20))}) "\n\n"))))))]
+                                    (future (run! deref writers) (sse))))})}
+    ;; Stays open until the client leaves or the server stops.
+    "/park" {:status 200 :headers {"Content-Type" "text/event-stream"}
+             :body (http/stream {:on-open (fn [sse] (sse "data: parked\n\n"))
+                                 :on-close (fn [_] (swap! closed inc))})}
+    "/closed" {:status 200 :headers {"Content-Type" "text/plain"} :body (str @closed)}
     "/error" (throw (ex-info "handler boom" {}))
     "/stream-error" {:status 200 :headers {"Content-Type" "text/event-stream"}
-                     :body (http/stream (fn [send!]
-                                          (send! "data: one\n\n")
-                                          (throw (ex-info "stream boom" {}))))}
+                     :body (http/stream {:on-open (fn [sse]
+                                                    (sse "data: one\n\n")
+                                                    (throw (ex-info "stream boom" {})))})}
     {:status 200 :headers {"Content-Type" "text/plain"} :body (pr-str req)}))
 
 (defn -main [& args] (http/run-server handle {:port 18081}))
