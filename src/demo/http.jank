@@ -6,10 +6,10 @@
   "A streaming body. `(on-open sse)` runs on the request's worker thread once
    headers are sent; the response stays open after it returns, until `(sse)`
    closes it, the client disconnects or the server stops. `(on-close sse)`
-   then runs on the same thread.
+   then runs on a worker, after on-open finishes.
 
    `sse` is one function per response, so it can be kept in sets:
-   `(sse bytes)` writes, or queues when called from another thread, and
+   `(sse bytes)` queues a write and
    returns false once closed; `(sse)` closes, returning true if it was open."
   [{:keys [on-open on-close]}]
   {::stream {:on-open on-open :on-close on-close}})
@@ -20,15 +20,15 @@
     ([bytes] (cpp/demo_http.send id bytes))))
 
 (defn- summarize
-  "Rethrows `e` as a one-line string. Native traces are mostly httplib frames."
+  "Rethrows `e` as a one-line string."
   [e]
   (let [data (ex-data e)]
     (throw (str (or (ex-message e) (pr-str e)) (when (seq data) (str " " (pr-str data)))))))
 
-(defn- respond! [{:keys [status headers body]}]
-  (cpp/demo_http.status status)
+(defn- respond! [out {:keys [status headers body]}]
+  (cpp/demo_http.status (cpp/unbox (:* demo_http.reply) out) status)
   (doseq [[k v] headers]
-    (cpp/demo_http.header k v))
+    (cpp/demo_http.header (cpp/unbox (:* demo_http.reply) out) k v))
   (if-let [{:keys [on-open on-close]} (and (map? body) (::stream body))]
     (let [sse (atom nil)]
       ;; Called natively: (f id true) to open, (f id false) after closing.
@@ -38,7 +38,7 @@
             (when on-open (on-open (reset! sse (writer id))))
             (when on-close (on-close (or @sse (writer id)))))
           (catch cpp/jank.runtime.object_ref e (summarize e)))))
-    (do (cpp/demo_http.body (or body "")) nil)))
+    (do (cpp/demo_http.body (cpp/unbox (:* demo_http.reply) out) (or body "")) nil)))
 
 (defn params
   "Ring-style params: a single value is a string; repeats become a vector."
@@ -59,7 +59,7 @@
           {} pairs))
 
 (defn- adapter [handler]
-  (fn [[method path version] query query-pairs form-pairs header-pairs body]
+  (fn [[method path version] query query-pairs form-pairs header-pairs body out]
     (let [request (cond-> {:request-method (keyword (str/lower-case method))
                            :uri path :protocol version :query-string (not-empty query)
                            :query-params (params query-pairs)
@@ -67,12 +67,36 @@
                     form-pairs (assoc :form-params (params form-pairs)))
           response (try (handler request)
                         (catch cpp/jank.runtime.object_ref e (summarize e)))]
-      (respond! response))))
+      (respond! out response))))
+
+(defn- listen [handler {:keys [port threads max-streams] :or {threads 4 max-streams 2048}} ready running cli?]
+  (when-not (and (integer? port) (<= 1 port 65535) (integer? threads) (<= 1 threads 256)
+                 (integer? max-streams) (<= 0 max-streams 1000000))
+    (throw (ex-info "Invalid port or concurrency limit" {:port port :threads threads :max-streams max-streams})))
+  (let [base (cpp/event_base_new)
+        http (cpp/evhttp_new base)]
+    (try
+      ;; GET POST HEAD PUT DELETE OPTIONS PATCH
+      (cpp/evhttp_set_allowed_methods http 0x13f)
+      (cpp/evhttp_set_max_body_size http 1048576)
+      (cpp/evhttp_set_max_headers_size http 65536)
+      (when-not (zero? (cpp/evhttp_bind_socket http "127.0.0.1" port))
+        (throw (ex-info "HTTP bind failed" {:port port})))
+      (when ready (deliver ready true))
+      (cpp/demo_http.serve http base (adapter handler) threads max-streams running cli?)
+      (finally (cpp/evhttp_free http) (cpp/event_base_free base)))))
 
 (defn run-server
-  "Serves until SIGINT/SIGTERM. `threads` workers stay free for ordinary
-   requests; up to `max-streams` more serve open streams, beyond which stream
-   responses become 503."
-  [handler {:keys [port threads max-streams] :or {threads 8 max-streams 32}}]
-  (when-not (cpp/demo_http.serve (adapter handler) port threads max-streams)
-    (throw (ex-info "HTTP server failed" {:port port}))))
+  "Start a loopback listener and return a stop function. Pass #'handler to
+   see redefinitions without restarting. :join? true serves until SIGINT or
+   SIGTERM in a standalone process."
+  [handler opts]
+  (if (:join? opts)
+    (listen handler opts nil #(cpp/demo_http.running) true)
+    (let [ready (promise)
+          running (atom true)
+          task (future
+                 (try (listen handler opts ready #(deref running) false)
+                      (finally (deliver ready false))))]
+      (when-not @ready @task)
+      (fn stop [] (reset! running false) @task))))

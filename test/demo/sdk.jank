@@ -37,4 +37,4 @@
     {:status 404 :headers {"Content-Type" "text/plain"} :body "Not found"}))
 
 (defn -main [& args]
-  (http/run-server handler {:port 7331}))
+  (http/run-server handler {:port 7331 :join? true}))

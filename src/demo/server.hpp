@@ -1,308 +1,304 @@
 #pragma once
-#include <httplib.h>
+#include <event2/event.h>
+#include <event2/http.h>
+#include <event2/http_struct.h>
+#include <event2/keyvalq_struct.h>
+#include <event2/buffer.h>
+#include <event2/bufferevent.h>
 #include <gc/gc.h>
-#include <atomic>
-#include <condition_variable>
+#include <sys/socket.h>
 #include <csignal>
+#include <condition_variable>
 #include <deque>
-#include <iostream>
 #include <mutex>
+#include <thread>
 #include <unordered_map>
-
-// Concurrency model (tag `blocking-httplib`)
-//
-// cpp-httplib 0.56 is thread-per-connection: a pool worker owns a socket from
-// accept until close and blocks in reads, keep-alive waits and the chunked
-// content-provider loop. It has no event loop and no way to hand a socket
-// back, so this file works within that:
-//
-// - An open SSE response holds its worker. The worker waits on a condition
-//   variable and drains the stream's queue; other threads only enqueue.
-// - The pool is `threads` + `max_streams` workers, and streams beyond
-//   `max_streams` get 503, so streams alone can't starve ordinary requests.
-// - Known gap: idle keep-alive connections also hold a worker, for up to the
-//   5 s keep-alive timeout. With `threads` + `max_streams` idle clients, the
-//   next request waits up to that long (measured: 5.1 s with 5 workers).
-// - A reverse proxy such as Caddy closes that gap: 20 idle clients behind it
-//   added no delay, SSE was not buffered, and browsers can use HTTP/2. Open
-//   streams still each hold a backend worker.
-//
-// Many concurrent streams need an event-driven server; jank only sees stream
-// ids, so the queue design and the jank API carry over unchanged.
 
 namespace demo_http {
 using jank::runtime::object_ref;
 using jank::runtime::make_box;
+using namespace std::chrono_literals;
+using Fields = std::vector<std::pair<std::string,std::string>>;
+using Root = std::shared_ptr<object_ref>;
 
-// Native std::function storage isn't scanned by BDWGC.
-inline auto root(object_ref value) {
+// Native queues aren't scanned by BDWGC. Keep callbacks rooted until the last job finishes.
+inline Root root(object_ref value) {
   auto p = new (GC_malloc_uncollectable(sizeof(object_ref))) object_ref(value);
-  return std::shared_ptr<object_ref>(p, [](object_ref *v) {
-    v->~object_ref();
-    GC_free(v);
-  });
+  return Root(p, [](object_ref *v) { v->~object_ref(); GC_free(v); });
 }
 
-struct worker_scope {
-  bool registered = false;
-  worker_scope() {
-    if (GC_thread_is_registered()) return;
-    GC_stack_base base{};
-    if (GC_get_stack_base(&base) != GC_SUCCESS || GC_register_my_thread(&base) != GC_SUCCESS)
-      throw std::runtime_error("cannot register httplib worker");
-    registered = true;
-  }
-  ~worker_scope() { if (registered) GC_unregister_my_thread(); }
-};
-
-// The handler runs synchronously; these point at the active httplib response.
-inline thread_local httplib::Response *response = nullptr;
-inline void status(int n) { response->status = n; }
-inline void header(std::string key, std::string value) { response->set_header(key, value); }
-inline void body(std::string text) { response->body = std::move(text); }
-
-inline volatile std::sig_atomic_t stopping = 0;
-
-// Errors go to stderr. The response never leaks details to the client.
-inline void log_error(httplib::Request const &req, char const *phase) {
-  std::string what = "unknown error";
-  try { throw; }
-  // ClojureNative errors are formatted by demo.http before reaching here.
-  catch (jank::runtime::object_ref const &e) { what = jank::runtime::to_string(e); }
-  catch (std::exception const &e) { what = e.what(); }
-  catch (...) {}
-  std::cerr << "[demo.http] " << phase << " failed for " << req.method << ' ' << req.target
-            << ": " << what << std::endl;
-}
-
-// One open SSE response. The httplib worker that owns it writes directly;
-// any other thread appends to `queue`, which the owner drains. jank code only
-// ever sees the integer id, so no GC object refers to native state.
-struct stream_state {
+struct pool {
   std::mutex m;
   std::condition_variable cv;
-  std::deque<std::string> queue;
-  size_t queued_bytes = 0;
-  bool closed = false;
-  bool failed = false; // client gone or write failed: abort instead of ending cleanly
-  std::thread::id owner = std::this_thread::get_id();
-  httplib::DataSink *sink;
-  explicit stream_state(httplib::DataSink &out) : sink(&out) {}
+  std::deque<std::function<void()>> jobs;
+  std::vector<std::jthread> workers;
+  bool stopping = false;
+  void work() {
+    GC_stack_base base{};
+    GC_get_stack_base(&base);
+    bool registered = GC_register_my_thread(&base) == GC_SUCCESS;
+    for (;;) {
+      std::unique_lock lock(m);
+      cv.wait(lock, [&]{ return stopping || !jobs.empty(); });
+      if (jobs.empty()) break;
+      auto job = std::move(jobs.front());
+      jobs.pop_front();
+      lock.unlock();
+      job();
+    }
+    if (registered) GC_unregister_my_thread();
+  }
+  void submit(std::function<void()> job) {
+    std::lock_guard lock(m);
+    jobs.push_back(std::move(job));
+    cv.notify_one();
+  }
+  ~pool() {
+    { std::lock_guard lock(m); stopping = true; }
+    cv.notify_all();
+    workers.clear();
+  }
 };
 
-// Only the owner calls this, so writes stay ordered without holding m during
-// a slow socket write.
-inline bool drain(stream_state &s) {
-  for (;;) {
-    std::string bytes;
-    {
-      std::lock_guard lock(s.m);
-      if (s.failed) return false;
-      if (s.queue.empty()) return true;
-      bytes = std::move(s.queue.front());
-      s.queue.pop_front();
-      s.queued_bytes -= bytes.size();
-    }
-    if (!s.sink->is_writable() || !s.sink->write(bytes.data(), bytes.size())) {
-      std::lock_guard lock(s.m);
-      s.closed = s.failed = true;
-      s.queue.clear();
-      s.queued_bytes = 0;
-      return false;
-    }
-  }
-}
-
-inline std::mutex streams_mutex;
-inline std::unordered_map<std::int64_t, std::shared_ptr<stream_state>> streams;
-inline std::int64_t next_stream_id = 0;
-inline size_t max_queued_bytes = 1 << 20;
-// Streams hold a worker for their whole life. Capping them below the pool size
-// keeps `threads` workers free for ordinary requests.
-inline std::atomic<int> active_streams{0};
-inline int max_streams = 32;
-
-inline std::shared_ptr<stream_state> find_stream(std::int64_t id) {
-  std::lock_guard lock(streams_mutex);
-  auto it = streams.find(id);
-  return it == streams.end() ? nullptr : it->second;
-}
-
-// False once the stream is closed, the client is gone, the server is
-// stopping (within 200 ms) or a slow client has more than max_queued_bytes pending (which
-// also closes it). From other threads, true means queued, not delivered.
-inline bool send(std::int64_t id, std::string bytes) {
-  auto s = find_stream(id);
-  if (!s) return false;
-  {
-    std::lock_guard lock(s->m);
-    if (s->closed || stopping) return false;
-    if (s->queued_bytes + bytes.size() > max_queued_bytes) {
-      s->closed = s->failed = true;
-      s->cv.notify_one();
-      return false;
-    }
-    s->queued_bytes += bytes.size();
-    s->queue.push_back(std::move(bytes));
-    s->cv.notify_one();
-  }
-  return std::this_thread::get_id() != s->owner || drain(*s);
-}
-
-// Ends the response after already queued events. True if it was open.
-inline bool close(std::int64_t id) {
-  auto s = find_stream(id);
-  if (!s) return false;
-  std::lock_guard lock(s->m);
-  bool was_open = !s->closed;
-  s->closed = true;
-  s->cv.notify_one();
-  return was_open;
-}
-
-inline bool is_open(std::int64_t id) {
-  auto s = find_stream(id);
-  if (!s) return false;
-  std::lock_guard lock(s->m);
-  return !s->closed && !stopping;
-}
-
-// Runs on the httplib worker for the whole response: on-open, then deliver
-// queued events until close-sse!, disconnect or failure, then on-close.
-// `run` is the jank callback from demo.http: (run id true) opens, (run id false) closes.
-inline bool run_stream(object_ref run, httplib::Request const &req, httplib::DataSink &out) {
-  using namespace std::chrono_literals;
-  auto s = std::make_shared<stream_state>(out);
-  std::int64_t id;
-  {
-    std::lock_guard lock(streams_mutex);
-    id = ++next_stream_id;
-    streams.emplace(id, s);
-  }
-  auto fail = [&] {
-    std::lock_guard lock(s->m);
-    s->closed = s->failed = true;
-    s->queue.clear();
-    s->queued_bytes = 0;
-  };
-  try { run.call(make_box(id), make_box(true)); }
-  catch (...) { log_error(req, "stream"); fail(); }
-  for (;;) {
-    if (!drain(*s)) break;
-    std::unique_lock lock(s->m);
-    if (s->failed || (s->closed && s->queue.empty())) break;
-    if (stopping) { s->closed = s->failed = true; break; }
-    bool woke = s->cv.wait_for(lock, 200ms, [&] { return s->closed || !s->queue.empty(); });
-    lock.unlock();
-    // An idle stream only learns about a disconnect by checking.
-    if (!woke && !out.is_writable()) fail();
-  }
-  bool ok;
-  {
-    std::lock_guard lock(s->m);
-    s->closed = true;
-    ok = !s->failed;
-  }
-  {
-    std::lock_guard lock(streams_mutex);
-    streams.erase(id);
-  }
-  try { run.call(make_box(id), make_box(false)); }
-  catch (...) { log_error(req, "on-close"); }
-  if (ok) out.done();
-  return ok;
-}
-
-// Ordered [name value] pairs; demo.http builds Ring-shaped maps from them.
-template<class Pairs>
-inline object_ref pairs(Pairs const &items) {
+inline object_ref pairs(Fields const &items) {
   object_ref result = jank::runtime::obj::persistent_vector::empty();
   for (auto const &[k, v] : items)
     result = jank::runtime::conj(result, jank::runtime::conj(
       jank::runtime::conj(jank::runtime::obj::persistent_vector::empty(), make_box(k)), make_box(v)));
   return result;
 }
-
-// Decodes all pairs, including repeats httplib's Params would drop.
-inline object_ref decode_form(std::string const &text) {
-  std::vector<std::pair<std::string, std::string>> items;
-  httplib::detail::split(text.data(), text.data() + text.size(), '&', [&](char const *b, char const *e) {
-    std::string key, val;
-    httplib::detail::divide_query_pair(b, e, key, val);
-    if (!key.empty())
-      items.emplace_back(httplib::decode_query_component(key), httplib::decode_query_component(val));
-  });
-  return pairs(items);
+inline std::string decode(std::string text, bool plus = true) {
+  size_t len = 0;
+  auto p = evhttp_uridecode(text.c_str(), plus, &len);
+  if (!p) return {};
+  std::string result(p, len);
+  free(p);
+  return result;
 }
-
-inline void dispatch(object_ref handler, httplib::Request const &req, httplib::Response &res) {
-  try {
-    thread_local worker_scope worker;
-    auto const q = req.target.find('?');
-    response = &res;
-    auto const query = q == std::string::npos ? std::string{} : req.target.substr(q + 1);
-    auto const form = req.is_multipart_form_data() ||
-      httplib::detail::extract_media_type(req.get_header_value("Content-Type")) != "application/x-www-form-urlencoded"
-      ? object_ref{ jank::runtime::jank_nil } : decode_form(req.body);
-    // Fixed-arity jank fns take at most 7 args, so the request line is one vector.
-    auto const line = jank::runtime::conj(jank::runtime::conj(jank::runtime::conj(
-      jank::runtime::obj::persistent_vector::empty(), make_box(req.method)),
-      make_box(req.path)), make_box(req.version));
-    auto producer = handler.call(line, make_box(query), decode_form(query), form,
-                                 pairs(req.headers), make_box(req.body));
-    response = nullptr;
-    if (producer.is_nil()) return;
-    auto type = res.get_header_value("Content-Type");
-    res.headers.erase("Content-Type");
-    if (++active_streams > max_streams) {
-      --active_streams;
-      res.headers.clear();
-      res.status = 503;
-      res.set_header("Retry-After", "1");
-      res.set_content("Too many open streams", "text/plain");
-      return;
-    }
-    // The releaser also runs for HEAD, where the provider never does.
-    res.set_chunked_content_provider(type,
-      [run = root(producer), &req](size_t, httplib::DataSink &out) { return run_stream(*run, req, out); },
-      [](bool) { --active_streams; });
-  } catch (...) {
-    response = nullptr;
-    log_error(req, "handler");
-    res.headers.clear();
-    res.status = 500;
-    res.set_content("Internal server error", "text/plain");
+inline object_ref form(std::string const &text) {
+  Fields fields;
+  for (size_t i = 0; i < text.size();) {
+    auto end = text.find('&', i);
+    auto item = text.substr(i, end-i);
+    auto eq = item.find('=');
+    if (eq != 0 && !item.empty()) fields.emplace_back(decode(item.substr(0,eq)),
+      eq == std::string::npos ? "" : decode(item.substr(eq+1)));
+    if (end == std::string::npos) break;
+    i = end+1;
   }
+  return pairs(fields);
 }
 
-inline void stop(int) { stopping = 1; }
-inline bool serve(object_ref handler, int port, int threads, int streams_cap) {
-  httplib::Server server;
-  max_streams = streams_cap;
-  server.new_task_queue = [=] {
-    return new httplib::ThreadPool(threads, threads + streams_cap);
-  };
-  auto route = [f = root(handler)](auto const &req, auto &res) { dispatch(*f, req, res); };
-  server.Get("/.*", route); // httplib also routes HEAD here and drops the body.
-  server.Post("/.*", route);
-  server.Put("/.*", route);
-  server.Patch("/.*", route);
-  server.Delete("/.*", route);
-  server.Options("/.*", route);
-  if (!server.bind_to_port("127.0.0.1", port)) return false;
-  stopping = 0;
-  auto prev_int = std::signal(SIGINT, stop);
-  auto prev_term = std::signal(SIGTERM, stop);
-  std::jthread monitor([&](std::stop_token token) {
-    while (!token.stop_requested()) {
-      if (stopping && server.is_running()) { server.stop(); break; }
-      std::this_thread::sleep_for(std::chrono::milliseconds(50));
+struct reply { int code = 200; Fields headers; std::string body; Root producer; };
+inline void status(reply *r, int n) { r->code = n; }
+inline void header(reply *r, std::string k, std::string v) { r->headers.emplace_back(k,v); }
+inline void body(reply *r, std::string text) { r->body = std::move(text); }
+
+// Only the loop touches req. Handlers receive a copy of the input, never a socket.
+struct exchange {
+  evhttp_request *req;
+  std::string method, path, version, query, input;
+  Fields headers;
+  bool urlencoded = false;
+  reply result;
+  std::atomic<bool> ready{false}, busy{false};
+  int64_t id = 0;
+  std::mutex m;
+  std::string pending;
+  size_t buffered = 0;
+  bool closed = false, overflow = false;
+
+  explicit exchange(evhttp_request *r) : req(r) {
+    switch (r->type) {
+      case EVHTTP_REQ_HEAD: method="HEAD"; break;
+      case EVHTTP_REQ_POST: method="POST"; break;
+      case EVHTTP_REQ_PUT: method="PUT"; break;
+      case EVHTTP_REQ_PATCH: method="PATCH"; break;
+      case EVHTTP_REQ_DELETE: method="DELETE"; break;
+      case EVHTTP_REQ_OPTIONS: method="OPTIONS"; break;
+      default: method="GET";
     }
-  });
-  std::cout << "Listening at http://127.0.0.1:" << port << std::endl;
-  bool ok = server.listen_after_bind();
-  std::signal(SIGINT, prev_int);
-  std::signal(SIGTERM, prev_term);
-  return ok;
+    version = r->minor ? "HTTP/1.1" : "HTTP/1.0";
+    auto uri = evhttp_request_get_evhttp_uri(r);
+    if (auto p = evhttp_uri_get_path(uri)) path = decode(p,false);
+    if (auto q = evhttp_uri_get_query(uri)) query = q;
+    for (auto h = r->input_headers->tqh_first; h; h=h->next.tqe_next)
+      headers.emplace_back(h->key,h->value);
+    if (auto type = evhttp_find_header(r->input_headers,"Content-Type")) {
+      std::string media(type);
+      urlencoded = !strcasecmp(media.substr(0,media.find(';')).c_str(),"application/x-www-form-urlencoded");
+    }
+    input.resize(evbuffer_get_length(r->input_buffer));
+    evbuffer_remove(r->input_buffer,input.data(),input.size());
+  }
+  void log(char const *phase) {
+    std::string what = "unknown error";
+    try { throw; }
+    catch (object_ref const &e) { what = jank::runtime::to_string(e); }
+    catch (std::exception const &e) { what = e.what(); }
+    catch (...) {}
+    std::cerr << "[demo.http] " << phase << " failed for " << method << ' ' << path << ": " << what << std::endl;
+  }
+  void dispatch(Root handler) {
+    try {
+      object_ref line = jank::runtime::obj::persistent_vector::empty();
+      for (auto &s : {method,path,version}) line = jank::runtime::conj(line,make_box(s));
+      auto producer = handler->call(line,make_box(query),form(query),
+        urlencoded ? form(input) : object_ref{jank::runtime::jank_nil},pairs(headers),make_box(input),
+        make_box<jank::runtime::obj::opaque_box>(&result,"demo_http::reply*"));
+      if (!producer.is_nil() && method != "HEAD") result.producer = root(producer);
+    } catch (...) {
+      log("handler");
+      result = {500, {{"Content-Type","text/plain"}}, "Internal server error", {}};
+    }
+    ready = true;
+  }
+  void run(bool open) {
+    try { result.producer->call(make_box(id),make_box(open)); }
+    catch (...) {
+      log(open ? "stream" : "on-close");
+      std::lock_guard lock(m); closed = true;
+    }
+    busy = false;
+  }
+};
+using State = std::shared_ptr<exchange>;
+inline std::mutex registry;
+inline std::unordered_map<int64_t,State> streams;
+inline int64_t next_id = 0;
+inline State find_stream(int64_t id) {
+  std::lock_guard lock(registry);
+  auto it = streams.find(id);
+  return it == streams.end() ? nullptr : it->second;
+}
+inline bool send(int64_t id, std::string bytes) {
+  auto s = find_stream(id);
+  if (!s) return false;
+  std::lock_guard lock(s->m);
+  if (s->closed) return false;
+  if (s->pending.size() + s->buffered + bytes.size() > (1u<<20)) {
+    s->closed = s->overflow = true;
+    return false;
+  }
+  s->pending += bytes;
+  return true;
+}
+inline bool close(int64_t id) {
+  auto s = find_stream(id);
+  if (!s) return false;
+  std::lock_guard lock(s->m);
+  return !std::exchange(s->closed,true);
+}
+
+// libevent disables reads while a response is in progress. Peek without
+// consuming pipelined input so even a completely idle SSE notices FIN.
+inline bool disconnected(evhttp_request *r) {
+  char c;
+  int fd = bufferevent_getfd(evhttp_connection_get_bufferevent(r->evcon));
+  auto n = recv(fd,&c,1,MSG_PEEK|MSG_DONTWAIT);
+  return n == 0 || (n < 0 && errno != EAGAIN && errno != EINTR);
+}
+struct server {
+  Root handler;
+  pool tasks;
+  int limit, active = 0;
+  std::vector<State> requests;
+  server(object_ref f, int threads, int cap) : handler(root(f)), limit(cap) {
+    for (int i=0; i<threads; ++i) tasks.workers.emplace_back([this]{ tasks.work(); });
+  }
+  static void accept(evhttp_request *r, void *ctx) {
+    auto &self = *static_cast<server *>(ctx);
+    if (self.requests.size() >= size_t(self.limit)+1024) {
+      evhttp_send_error(r,503,nullptr); return;
+    }
+    auto s = std::make_shared<exchange>(r);
+    self.requests.push_back(s);
+    // On EOF libevent detaches unfinished requests; on explicit connection
+    // free it still owns the request. Never retain a dangling request pointer.
+    evhttp_connection_set_closecb(r->evcon, [](evhttp_connection *, void *arg) {
+      auto &req = static_cast<exchange *>(arg)->req;
+      if (!req->evcon) evhttp_request_free(req);
+      req = nullptr;
+    }, s.get());
+    self.tasks.submit([s,f=self.handler]{ s->dispatch(f); });
+  }
+  bool advance(State const &s, bool stop, bool peek) {
+    auto r = s->req;
+    if (!s->id) {
+      if (!r) return true;
+      if (stop) { evhttp_connection_free(r->evcon); return true; }
+      if (!s->ready) return false;
+      auto &res = s->result;
+      if (res.producer && active >= limit)
+        res = {503, {{"Retry-After","1"}}, "Too many open streams", {}};
+      for (auto &[k,v] : res.headers) evhttp_add_header(r->output_headers,k.c_str(),v.c_str());
+      if (!res.producer) {
+        evhttp_connection_set_closecb(r->evcon,nullptr,nullptr);
+        if (s->method != "HEAD") evbuffer_add(r->output_buffer,res.body.data(),res.body.size());
+        evhttp_send_reply(r,res.code,nullptr,nullptr);
+        return true;
+      }
+      evhttp_send_reply_start(r,res.code,nullptr);
+      { std::lock_guard lock(registry); streams[s->id = ++next_id] = s; }
+      ++active;
+      s->busy = true;
+      tasks.submit([s]{ s->run(true); });
+      return false;
+    }
+    std::unique_lock lock(s->m);
+    if (stop || !r) s->closed = true;
+    if (r && (s->overflow || (peek && disconnected(r)))) {
+      evhttp_connection_free(r->evcon);
+      s->closed = true;
+    } else if (r) {
+      if (!s->pending.empty()) {
+        evbuffer_add(r->output_buffer,s->pending.data(),s->pending.size());
+        evhttp_send_reply_chunk(r,r->output_buffer);
+        s->pending.clear();
+      }
+      s->buffered = evbuffer_get_length(bufferevent_get_output(evhttp_connection_get_bufferevent(r->evcon)));
+      if (s->closed) {
+        evhttp_connection_set_closecb(r->evcon,nullptr,nullptr);
+        s->req = nullptr;
+        evhttp_send_reply_end(r);
+      }
+    }
+    if (!s->closed || s->busy) return false;
+    lock.unlock();
+    { std::lock_guard guard(registry); streams.erase(s->id); }
+    --active;
+    tasks.submit([s]{ s->run(false); });
+    return true;
+  }
+  void tick(evhttp *http, event_base *base, bool stop) {
+    timeval timeout{0,10000};
+    event_base_loopexit(base,&timeout);
+    event_base_dispatch(base);
+    bool peek = ++turn % 10 == 0;
+    std::erase_if(requests,[&](State const &s){ return advance(s,stop,peek); });
+  }
+  unsigned turn = 0;
+  void serve(evhttp *http, event_base *base, object_ref running) {
+    evhttp_set_gencb(http,accept,this);
+    while (jank::runtime::truthy(running.call())) tick(http,base,false);
+    evhttp_set_gencb(http,nullptr,nullptr);
+    do { tick(http,base,true); } while (!requests.empty());
+    tick(http,base,true); // flush final chunk terminators before freeing sockets
+  }
+};
+inline volatile std::sig_atomic_t stopping = 0;
+inline void stop(int) { stopping = 1; }
+inline bool running() { return !stopping; }
+inline void serve(evhttp *http, event_base *base, object_ref handler, int threads, int cap,
+                  object_ref running, bool cli) {
+  server instance(handler,threads,cap);
+  auto prev_int = SIG_DFL, prev_term = SIG_DFL;
+  if (cli) {
+    stopping = 0;
+    prev_int = std::signal(SIGINT,stop);
+    prev_term = std::signal(SIGTERM,stop);
+  }
+  instance.serve(http,base,running);
+  if (cli) { std::signal(SIGINT,prev_int); std::signal(SIGTERM,prev_term); }
 }
 }

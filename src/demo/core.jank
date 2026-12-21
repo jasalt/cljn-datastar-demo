@@ -84,7 +84,7 @@
   {:status 204})
 
 (defn handler [request]
-  ;; HEAD shares GET routes; httplib sends headers only and skips stream producers.
+  ;; HEAD shares GET routes; libevent sends headers only and skips stream producers.
   (let [method ({:head :get} (:request-method request) (:request-method request))]
     (case [method (:uri request)]
       [:get "/"] {:status 200 :headers {"Content-Type" "text/html; charset=utf-8"}
@@ -95,4 +95,4 @@
       {:status 404 :headers {"Content-Type" "text/plain"} :body "Not found"})))
 
 (defn -main [& args]
-  (http/run-server handler {:port 8080}))
+  (http/run-server #'handler {:port 8080 :join? true}))
