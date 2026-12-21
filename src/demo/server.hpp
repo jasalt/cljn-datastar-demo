@@ -7,6 +7,7 @@
 #include <event2/bufferevent.h>
 #include <gc/gc.h>
 #include <sys/socket.h>
+#include <atomic>
 #include <csignal>
 #include <condition_variable>
 #include <deque>
@@ -17,7 +18,6 @@
 namespace demo_http {
 using jank::runtime::object_ref;
 using jank::runtime::make_box;
-using namespace std::chrono_literals;
 using Fields = std::vector<std::pair<std::string,std::string>>;
 using Root = std::shared_ptr<object_ref>;
 
@@ -35,8 +35,12 @@ struct pool {
   bool stopping = false;
   void work() {
     GC_stack_base base{};
-    GC_get_stack_base(&base);
-    bool registered = GC_register_my_thread(&base) == GC_SUCCESS;
+    bool registered = !GC_thread_is_registered();
+    if (registered && (GC_get_stack_base(&base) != GC_SUCCESS ||
+                       GC_register_my_thread(&base) != GC_SUCCESS)) {
+      std::cerr << "Cannot register HTTP worker with BDWGC" << std::endl;
+      std::terminate(); // Running jank on an unregistered stack is unsafe.
+    }
     for (;;) {
       std::unique_lock lock(m);
       cv.wait(lock, [&]{ return stopping || !jobs.empty(); });
@@ -47,6 +51,10 @@ struct pool {
       job();
     }
     if (registered) GC_unregister_my_thread();
+  }
+  bool full() {
+    std::lock_guard lock(m);
+    return jobs.size() >= 1024;
   }
   void submit(std::function<void()> job) {
     std::lock_guard lock(m);
@@ -153,6 +161,10 @@ struct exchange {
       log("handler");
       result = {500, {{"Content-Type","text/plain"}}, "Internal server error", {}};
     }
+    // Do not retain request payloads for the lifetime of idle streams.
+    std::string{}.swap(input);
+    std::string{}.swap(query);
+    Fields{}.swap(headers);
     ready = true;
   }
   void run(bool open) {
@@ -221,7 +233,8 @@ struct server {
   }
   static void accept(evhttp_request *r, void *ctx) {
     auto &self = *static_cast<server *>(ctx);
-    if (self.requests.size() >= size_t(self.limit)+1024) {
+    // Shed new requests, never cleanup jobs for streams already admitted.
+    if (self.tasks.full() || self.requests.size() >= size_t(self.limit)+1024) {
       evhttp_send_error(r,503,nullptr); return;
     }
     auto s = std::make_shared<exchange>(r);
@@ -252,6 +265,7 @@ struct server {
         return true;
       }
       evhttp_send_reply_start(r,res.code,nullptr);
+      s->buffered = evbuffer_get_length(bufferevent_get_output(evhttp_connection_get_bufferevent(r->evcon)));
       { std::lock_guard lock(registry); streams[s->id = ++next_id] = s; }
       ++active;
       s->busy = true;
@@ -295,7 +309,7 @@ struct server {
     tasks.submit([s]{ s->run(false); });
     return true;
   }
-  void tick(evhttp *http, event_base *base, bool stop) {
+  void tick(event_base *base, bool stop) {
     timeval timeout{0,10000};
     event_base_loopexit(base,&timeout);
     event_base_dispatch(base);
@@ -305,10 +319,10 @@ struct server {
   unsigned turn = 0;
   void serve(evhttp *http, event_base *base, object_ref running) {
     evhttp_set_gencb(http,accept,this);
-    while (jank::runtime::truthy(running.call())) tick(http,base,false);
+    while (jank::runtime::truthy(running.call())) tick(base,false);
     evhttp_set_gencb(http,nullptr,nullptr);
-    do { tick(http,base,true); } while (!requests.empty());
-    tick(http,base,true); // flush final chunk terminators before freeing sockets
+    do { tick(base,true); } while (!requests.empty());
+    tick(base,true); // flush final chunk terminators before freeing sockets
   }
 };
 inline volatile std::sig_atomic_t stopping = 0;
