@@ -39,3 +39,13 @@ Requires Python 3 and free loopback ports 7331, 8080 and 18081. If `datastar-sdk
 - `src/demo/http.jank` converts requests to maps and accepts `{:status ... :headers ... :body ...}`. Body is a string or `(http/stream {:on-open f :on-close g})`; `d*/->sse-response` builds one. Headers use lowercase keys, with repeats joined by `, `. `:query-params` and, for URL-encoded bodies, `:form-params` are separate; repeated names give a vector.
 - `src/demo/server.hpp` owns httplib callbacks, GC registration and rooting, and the stream lifecycle. As in the SDK, a stream stays open after `on-open` returns, until `close-sse!`, a disconnect or shutdown, and then `on-close` runs. The generator `sse` may be kept and called from any thread: the owning worker writes directly, and other threads queue under a mutex for the worker to drain in order. Sends return false once the stream is closed, the client left, the server is stopping or more than 1 MiB is pending. Idle streams check for disconnects every 200 ms.
 - Each open stream still holds a worker. `run-server` takes `:threads` (default 8), workers kept for ordinary requests, and `:max-streams` (default 32), extra workers for streams; beyond that stream responses get 503 with `Retry-After`. SIGINT/SIGTERM closes open streams within about 200 ms. This is a demo, not a high-fan-out server: thousands of streams need an event-driven server.
+
+## Limits of the blocking server
+
+The tag `blocking-httplib` marks this design. cpp-httplib dedicates a blocking worker to each connection, with no event-loop mode, so:
+
+- Each open stream holds a worker until it closes.
+- Idle keep-alive connections hold a worker too, for up to 5 s. Once every worker is held, the next request waits; with 5 workers and 20 idle clients it took 5.1 s.
+- Browsers allow 6 HTTP/1.1 connections per site, shared by all tabs, so a few tabs with open streams can stall a browser's other requests.
+
+A reverse proxy fixes the last two. Behind Caddy 2.11 with a plain `reverse_proxy 127.0.0.1:8080`, 20 idle clients added no delay, events arrived unbuffered, 503s passed through, and browsers can use HTTP/2. It does not change the stream limit, since each stream keeps one backend connection open. Caddy logs a harmless warning when a client leaves mid-stream.

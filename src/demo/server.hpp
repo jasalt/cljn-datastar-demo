@@ -9,6 +9,27 @@
 #include <mutex>
 #include <unordered_map>
 
+// Concurrency model (tag `blocking-httplib`)
+//
+// cpp-httplib 0.56 is thread-per-connection: a pool worker owns a socket from
+// accept until close and blocks in reads, keep-alive waits and the chunked
+// content-provider loop. It has no event loop and no way to hand a socket
+// back, so this file works within that:
+//
+// - An open SSE response holds its worker. The worker waits on a condition
+//   variable and drains the stream's queue; other threads only enqueue.
+// - The pool is `threads` + `max_streams` workers, and streams beyond
+//   `max_streams` get 503, so streams alone can't starve ordinary requests.
+// - Known gap: idle keep-alive connections also hold a worker, for up to the
+//   5 s keep-alive timeout. With `threads` + `max_streams` idle clients, the
+//   next request waits up to that long (measured: 5.1 s with 5 workers).
+// - A reverse proxy such as Caddy closes that gap: 20 idle clients behind it
+//   added no delay, SSE was not buffered, and browsers can use HTTP/2. Open
+//   streams still each hold a backend worker.
+//
+// Many concurrent streams need an event-driven server; jank only sees stream
+// ids, so the queue design and the jank API carry over unchanged.
+
 namespace demo_http {
 using jank::runtime::object_ref;
 using jank::runtime::make_box;
