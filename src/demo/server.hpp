@@ -223,6 +223,8 @@ inline bool close(int64_t id) {
 
 // libevent disables reads while a response is in progress. Peek without
 // consuming pipelined input so even a completely idle SSE notices FIN.
+// Limitation: if unread pipelined bytes precede the FIN, peek sees data and the
+// close is only detected when a write fails (libevent's write timeout).
 inline bool disconnected(evhttp_request *r) {
   char c;
   int fd = bufferevent_getfd(evhttp_connection_get_bufferevent(r->evcon));
