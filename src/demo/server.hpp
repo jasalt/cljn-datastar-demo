@@ -40,6 +40,18 @@ inline bool emit(std::string bytes) {
   return sink && sink->is_writable() && sink->write(bytes.data(), bytes.size());
 }
 
+// Errors go to stderr. The response never leaks details to the client.
+inline void log_error(httplib::Request const &req, char const *phase) {
+  std::string what = "unknown error";
+  try { throw; }
+  // ClojureNative errors are formatted by demo.http before reaching here.
+  catch (jank::runtime::object_ref const &e) { what = jank::runtime::to_string(e); }
+  catch (std::exception const &e) { what = e.what(); }
+  catch (...) {}
+  std::cerr << "[demo.http] " << phase << " failed for " << req.method << ' ' << req.target
+            << ": " << what << std::endl;
+}
+
 template<class Pairs>
 inline object_ref fields(Pairs const &pairs) {
   object_ref result = jank::runtime::obj::persistent_hash_map::empty();
@@ -61,7 +73,7 @@ inline void dispatch(object_ref handler, httplib::Request const &req, httplib::R
     auto type = res.get_header_value("Content-Type");
     res.headers.erase("Content-Type");
     res.set_chunked_content_provider(type,
-      [run = root(producer)](size_t, httplib::DataSink &out) {
+      [run = root(producer), &req](size_t, httplib::DataSink &out) {
         try {
           sink = &out;
           auto result = run->call();
@@ -71,12 +83,13 @@ inline void dispatch(object_ref handler, httplib::Request const &req, httplib::R
           return true;
         } catch (...) {
           sink = nullptr;
-          std::cerr << "stream aborted\n";
+          log_error(req, "stream");
           return false;
         }
       });
   } catch (...) {
     response = nullptr;
+    log_error(req, "handler");
     res.headers.clear();
     res.status = 500;
     res.set_content("Internal server error", "text/plain");

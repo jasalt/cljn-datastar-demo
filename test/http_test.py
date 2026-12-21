@@ -2,13 +2,14 @@
 from contextlib import contextmanager
 from http.client import HTTPConnection
 from subprocess import Popen
+from tempfile import TemporaryFile
 from time import monotonic, sleep
 from urllib.parse import urlencode
 
 
 @contextmanager
-def server(name, port):
-    with Popen([f'target/{name}']) as proc:
+def server(name, port, log=None):
+    with Popen([f'target/{name}'], stderr=log) as proc:
         try:
             for _ in range(100):
                 assert proc.poll() is None, f'{name} exited during startup'
@@ -43,7 +44,8 @@ def request(port, path, status=200, method='GET', body=None):
         conn.close()
 
 
-with server('probe', 18081) as port:
+probe_log = TemporaryFile()
+with server('probe', 18081, probe_log) as port:
     with request(port, '/echo?q=one+two', method='POST', body='abc') as res:
         data = res.read().decode()
         for field in [':request-method :post', ':uri "/echo"', ':protocol "HTTP/1.1"',
@@ -51,8 +53,14 @@ with server('probe', 18081) as port:
             assert field in data, data
     with request(port, '/error', 500) as res:
         assert res.read() == b'Internal server error'
+    with request(port, '/stream-error') as res:
+        assert res.read1() == b'data: one\n\n'
     with request(port, '/stream') as res:
         assert res.read() == b'data: one\n\ndata: two\n\n'
+probe_log.seek(0)
+log = probe_log.read().decode()
+assert 'handler failed for GET /error' in log and 'handler boom' in log, log
+assert 'stream failed for GET /stream-error' in log and 'stream boom' in log, log
 
 
 def endpoint(signals):
