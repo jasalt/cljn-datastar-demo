@@ -88,6 +88,10 @@ with server('core', 8080) as port:
     for path in ['/missing', '/hello-world/']:
         with request(port, path, 404):
             pass
+    with request(port, '/', method='HEAD') as res:
+        assert res.getheader('Content-Type').startswith('text/html') and res.read() == b''
+    with request(port, '/hello-world', method='HEAD') as res:
+        assert res.getheader('Content-Type') == 'text/event-stream' and res.read() == b''
     for raw in ['{', '[]', '{"delay":-1}', '{"delay":501}', '{"delay":"50"}', '{"delay":0.5}']:
         with request(port, endpoint(raw), 400) as res:
             assert res.getheader('Content-Type') == 'text/plain'

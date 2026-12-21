@@ -123,7 +123,7 @@ inline bool serve(object_ref handler, int port) {
   httplib::Server server;
   server.new_task_queue = [] { return new httplib::ThreadPool(8); };
   auto route = [f = root(handler)](auto const &req, auto &res) { dispatch(*f, req, res); };
-  server.Get("/.*", route);
+  server.Get("/.*", route); // httplib also routes HEAD here and drops the body.
   server.Post("/.*", route);
   server.Put("/.*", route);
   server.Patch("/.*", route);
