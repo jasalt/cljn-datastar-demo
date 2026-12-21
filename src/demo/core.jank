@@ -3,13 +3,13 @@
             [demo.http :as http]))
 
 (def home-page
-  "<!doctype html>
+  (str "<!doctype html>
 <html lang='en'>
 <head>
   <meta charset='utf-8'>
   <meta name='viewport' content='width=device-width,initial-scale=1'>
   <title>ClojureNative × Datastar</title>
-  <script type='module' src='https://cdn.jsdelivr.net/gh/starfederation/datastar@v1.0.5/bundles/datastar.js'></script>
+  <script type='module' src='" d*/CDN-url "'></script>
   <style>
     body { margin: 0; background: #f5f4ed; color: #173c34; font: 1.1rem system-ui; }
     main { max-width: 36rem; margin: 16vh auto; padding: 1.5rem; }
@@ -29,13 +29,13 @@
     <section>
       <label for='delay'>Delay (ms)</label>
       <input id='delay' type='number' min='0' max='500' data-bind:delay>
-      <button data-on:click=\"@get('/hello-world')\" data-indicator:busy
+      <button data-on:click=\"" (d*/sse-get "/hello-world") "\" data-indicator:busy
               data-attr:disabled='$busy || $delay < 0 || $delay > 500'>Stream greeting</button>
     </section>
     <p>Each letter arrives in a separate server-sent event.</p>
   </main>
 </body>
-</html>")
+</html>"))
 
 (def message "Hello, world!")
 

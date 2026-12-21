@@ -1,8 +1,183 @@
 (ns demo.datastar
+  "Datastar SSE events, ported from starfederation/datastar-clojure's SDK.
+   Option keys, defaults and data-line rules match the SDK; the generator is a
+   `send!` function (bytes -> boolean) supplied by demo.http."
   (:require [clojure.data.json :as json]
             [clojure.string :as str]
             [demo.http :as http]))
 
+;; -----------------------------------------------------------------------------
+;; Option keys and values (same keywords as datastar-clojure)
+(def id                       :d*.sse/id)
+(def retry-duration           :d*.sse/retry-duration)
+(def selector                 :d*.elements/selector)
+(def patch-mode               :d*.elements/patch-mode)
+(def use-view-transition      :d*.elements/use-view-transition)
+(def view-transition-selector :d*.elements/view-transition-selector)
+(def element-ns               :d*.elements/namespace)
+(def only-if-missing          :d*.signals/only-if-missing)
+(def auto-remove              :d*.scripts/auto-remove)
+(def attributes               :d*.scripts/attributes)
+
+(def pm-outer "outer")
+(def pm-inner "inner")
+(def pm-remove "remove")
+(def pm-replace "replace")
+(def pm-prepend "prepend")
+(def pm-append "append")
+(def pm-before "before")
+(def pm-after "after")
+(def ns-html "html")
+(def ns-svg "svg")
+(def ns-mathml "mathml")
+
+(def default-retry-duration 1000)
+(def CDN-url "https://cdn.jsdelivr.net/gh/starfederation/datastar@v1.0.5/bundles/datastar.js")
+
+;; -----------------------------------------------------------------------------
+;; Event text
+(defn- lines
+  "Like Java's String.lines: splits on \\n, \\r\\n or \\r; no trailing empty line."
+  [s]
+  (let [parts (str/split s #"\r\n|\r|\n" -1)]
+    (if (= "" (peek parts)) (pop parts) parts)))
+
+(defn- data-lines [prefix text]
+  (map #(str prefix %) (lines text)))
+
+(defn- blank? [s] (or (nil? s) (str/blank? s)))
+
+(defn- flag
+  "A boolean option line, only when the value differs from Datastar's default."
+  [prefix default v]
+  (when (and (boolean? v) (not= v default))
+    [(str prefix v)]))
+
+(defn event
+  "SSE event text. `id` lines are dropped when blank, `retry` lines when
+   non-positive or equal to Datastar's 1000 ms default."
+  [event-type data-lines opts]
+  (let [event-id (get opts id)
+        retry (get opts retry-duration)]
+    (str "event: " event-type "\n"
+         (when-not (blank? event-id) (str "id: " event-id "\n"))
+         (when (and (number? retry) (pos? retry) (not= retry default-retry-duration))
+           (str "retry: " retry "\n"))
+         (apply str (map #(str "data: " % "\n") data-lines))
+         "\n")))
+
+(defn- element-opt-lines [opts]
+  (let [sel (get opts selector)
+        mode (get opts patch-mode)
+        vt (get opts use-view-transition)
+        vt-sel (get opts view-transition-selector)
+        ns (get opts element-ns)]
+    (concat
+      (when-not (blank? sel) [(str "selector " sel)])
+      (when (and mode (not= mode pm-outer)) [(str "mode " mode)])
+      (flag "useViewTransition " false vt)
+      (when (and vt (not (blank? vt-sel))) [(str "viewTransitionSelector " vt-sel)])
+      (when (and ns (not= ns ns-html)) [(str "namespace " ns)]))))
+
+(defn patch-elements-event
+  ([elements] (patch-elements-event elements {}))
+  ([elements opts]
+   (event "datastar-patch-elements"
+          (concat (element-opt-lines opts)
+                  (when-not (blank? elements) (data-lines "elements " elements)))
+          opts)))
+
+(defn patch-elements-seq-event
+  ([elements] (patch-elements-seq-event elements {}))
+  ([elements opts]
+   (event "datastar-patch-elements"
+          (concat (element-opt-lines opts)
+                  (mapcat #(when-not (blank? %) (data-lines "elements " %)) elements))
+          opts)))
+
+(defn patch-signals-event
+  "`signals` is a JSON string, as in the SDK; use `json/write-str` for maps."
+  ([signals] (patch-signals-event signals {}))
+  ([signals opts]
+   (event "datastar-patch-signals"
+          (concat (flag "onlyIfMissing " false (get opts only-if-missing))
+                  (when-not (blank? signals) (data-lines "signals " signals)))
+          opts)))
+
+(defn script-tag
+  "Script element. Attribute values and `script` are inserted verbatim, as in
+   the SDK: never pass untrusted input."
+  [script opts]
+  (str "<script"
+       (apply str (map (fn [[k v]] (str " " (name k) "=\"" v "\"")) (get opts attributes)))
+       (when (get opts auto-remove true) " data-effect=\"el.remove()\"")
+       ">" script "</script>"))
+
+(defn execute-script-event
+  ([script] (execute-script-event script {}))
+  ([script opts]
+   (patch-elements-event (script-tag script opts)
+                         (assoc opts selector "body" patch-mode pm-append))))
+
+;; Kept for the original demo tests.
+(def elements-event patch-elements-event)
+
+;; -----------------------------------------------------------------------------
+;; Sending: each returns false once the client is gone.
+(defn patch-elements!
+  ([sse elements] (patch-elements! sse elements {}))
+  ([sse elements opts] (sse (patch-elements-event elements opts))))
+
+(defn patch-elements-seq!
+  ([sse elements] (patch-elements-seq! sse elements {}))
+  ([sse elements opts] (sse (patch-elements-seq-event elements opts))))
+
+(defn remove-element!
+  ([sse sel] (remove-element! sse sel {}))
+  ([sse sel opts]
+   (patch-elements! sse "" (assoc opts selector sel patch-mode pm-remove))))
+
+(defn patch-signals!
+  ([sse signals] (patch-signals! sse signals {}))
+  ([sse signals opts] (sse (patch-signals-event signals opts))))
+
+(defn execute-script!
+  ([sse script] (execute-script! sse script {}))
+  ([sse script opts] (sse (execute-script-event script opts))))
+
+(defn- js-string
+  "A JSON string literal is a valid JS string; also stop `</script>` breakouts."
+  [s]
+  (str/replace (json/write-str (str s)) "</" "<\\/"))
+
+;; Unlike the SDK these escape their argument, so user text is safe here.
+(defn console-log!
+  ([sse msg] (console-log! sse msg {}))
+  ([sse msg opts] (execute-script! sse (str "console.log(" (js-string msg) ")") opts)))
+
+(defn console-error!
+  ([sse msg] (console-error! sse msg {}))
+  ([sse msg opts] (execute-script! sse (str "console.error(" (js-string msg) ")") opts)))
+
+(defn redirect!
+  ([sse url] (redirect! sse url {}))
+  ([sse url opts]
+   (execute-script! sse (str "setTimeout(() => window.location.href = " (js-string url) ")") opts)))
+
+;; -----------------------------------------------------------------------------
+;; Action helpers
+(defn- action
+  ([method url] (str "@" method "('" url "')"))
+  ([method url opts-string] (str "@" method "('" url "', " opts-string ")")))
+
+(defn sse-get    ([url] (action "get" url))    ([url opts] (action "get" url opts)))
+(defn sse-post   ([url] (action "post" url))   ([url opts] (action "post" url opts)))
+(defn sse-put    ([url] (action "put" url))    ([url opts] (action "put" url opts)))
+(defn sse-patch  ([url] (action "patch" url))  ([url opts] (action "patch" url opts)))
+(defn sse-delete ([url] (action "delete" url)) ([url opts] (action "delete" url opts)))
+
+;; -----------------------------------------------------------------------------
+;; Requests
 (defn datastar-request? [request]
   (= "true" (get-in request [:headers "datastar-request"])))
 
@@ -27,15 +202,6 @@
                 (when (map? signals) signals))
               (catch cpp/std.exception _ nil)
               (catch cpp/jank.runtime.object_ref _ nil)))))
-
-(defn elements-event [html]
-  (str "event: datastar-patch-elements\n"
-       (str/join "\n" (map #(str "data: elements " %)
-                            (str/split html #"\r\n|\r|\n" -1)))
-       "\n\n"))
-
-(defn patch-elements! [sse html]
-  (sse (elements-event html)))
 
 (defn ->sse-response [_request {:keys [on-open]}]
   {:status 200
