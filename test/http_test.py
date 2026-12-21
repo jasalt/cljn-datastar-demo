@@ -115,4 +115,9 @@ with server('core', 8080) as port:
             assert res.readline().startswith(b'event: ')
     with request(port, endpoint('{"delay":0}')) as res:
         assert res.read().count(b'data: elements ') == 13
+    # Non-GET Datastar actions send signals in the body.
+    with request(port, '/hello-world', method='POST', body='{"delay":0}') as res:
+        assert res.read().count(b'data: elements ') == 13
+    with request(port, '/hello-world', 400, method='POST', body='{"delay":900}'):
+        pass
 print('HTTP integration tests passed')

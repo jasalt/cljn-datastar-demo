@@ -62,7 +62,7 @@
     (case [method (:uri request)]
       [:get "/"] {:status 200 :headers {"Content-Type" "text/html; charset=utf-8"}
                   :body home-page}
-      [:get "/hello-world"] (hello-world request)
+      ([:get "/hello-world"] [:post "/hello-world"]) (hello-world request)
       {:status 404 :headers {"Content-Type" "text/plain"} :body "Not found"})))
 
 (defn -main [& args]

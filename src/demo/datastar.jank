@@ -3,17 +3,30 @@
             [clojure.string :as str]
             [demo.http :as http]))
 
-(defn read-signals
-  "GET signals as a string-keyed map, or nil for invalid input."
+(defn datastar-request? [request]
+  (= "true" (get-in request [:headers "datastar-request"])))
+
+(defn get-signals
+  "Raw signals, as in the SDK: the `datastar` query param for GET, HEAD and
+   DELETE, otherwise the request body (nil when empty). A repeated query
+   param stays a vector."
   [request]
-  (if-let [raw (get-in request [:query-params "datastar"])]
-    (when (string? raw)
-      (try
-        (let [signals (json/read-str raw)]
-          (when (map? signals) signals))
-        (catch cpp/std.exception _ nil)
-        (catch cpp/jank.runtime.object_ref _ nil)))
-    {}))
+  (if (#{:get :head :delete} (:request-method request))
+    (get-in request [:query-params "datastar"])
+    (not-empty (:body request))))
+
+(defn read-signals
+  "Decoded signals as a string-keyed map: {} when absent, nil when invalid."
+  [request]
+  (let [raw (get-signals request)]
+    (cond
+      (nil? raw) {}
+      (not (string? raw)) nil
+      :else (try
+              (let [signals (json/read-str raw)]
+                (when (map? signals) signals))
+              (catch cpp/std.exception _ nil)
+              (catch cpp/jank.runtime.object_ref _ nil)))))
 
 (defn elements-event [html]
   (str "event: datastar-patch-elements\n"

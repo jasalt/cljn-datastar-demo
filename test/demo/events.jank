@@ -3,12 +3,17 @@
             [demo.http :as http]))
 
 (defn -main [& args]
-  (assert (= {} (d*/read-signals {})))
-  (assert (= {"delay" 10} (d*/read-signals {:query-params {"datastar" "{\"delay\":10}"}})))
+  (assert (= {} (d*/read-signals {:request-method :get})))
+  (assert (= {"delay" 10} (d*/read-signals {:request-method :get :query-params {"datastar" "{\"delay\":10}"}})))
+  (assert (= {"delay" 5} (d*/read-signals {:request-method :post :body "{\"delay\":5}"})))
+  (assert (= {} (d*/read-signals {:request-method :post :body ""})))
+  (assert (= "{}" (d*/get-signals {:request-method :delete :query-params {"datastar" "{}"} :body "x"})))
+  (assert (d*/datastar-request? {:headers {"datastar-request" "true"}}))
+  (assert (not (d*/datastar-request? {:headers {}})))
   (assert (= {"a" "1" "b" ["2" "3" "2"]} (http/params [["a" "1"] ["b" "2"] ["b" "3"] ["b" "2"]])))
   (assert (= {"accept" "a, b" "x" "1"} (http/headers [["Accept" "a"] ["X" "1"] ["accept" "b"]])))
   (doseq [raw ["" "[]" "{" "null" "12" ["{}" "{}"]]]
-    (assert (nil? (d*/read-signals {:query-params {"datastar" raw}}))))
+    (assert (nil? (d*/read-signals {:request-method :get :query-params {"datastar" raw}}))))
   (assert (= (str "event: datastar-patch-elements\n"
                   "data: elements <p>\ndata: elements hi\ndata: elements </p>\n\n")
              (d*/elements-event "<p>\r\nhi\r</p>")))
