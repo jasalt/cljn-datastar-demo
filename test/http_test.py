@@ -167,6 +167,10 @@ with server('core', 8080) as port:
     for path in ['/missing', '/hello-world/']:
         with request(port, path, 404):
             pass
+    with request(port, '/counter/inc', 405) as res:
+        assert res.getheader('Allow') == 'POST'
+    with request(port, '/', 405, method='DELETE') as res:
+        assert res.getheader('Allow') == 'GET, HEAD'
     with request(port, '/', method='HEAD') as res:
         assert res.getheader('Content-Type').startswith('text/html') and res.read() == b''
     with request(port, '/hello-world', method='HEAD') as res:

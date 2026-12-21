@@ -1,5 +1,6 @@
 (ns demo.core
-  (:require [demo.datastar :as d*]
+  (:require [clojure.string :as str]
+            [demo.datastar :as d*]
             [demo.http :as http]))
 
 (def home-page
@@ -90,16 +91,30 @@
     (broadcast! (count-html (swap! clicks inc))))
   {:status 204})
 
-(defn handler [request]
+(defn home [_]
+  {:status 200 :headers {"Content-Type" "text/html; charset=utf-8"} :body home-page})
+
+;; Vars, so REPL redefinitions take effect without re-evaluating routes.
+(def routes
+  {"/"            {:get #'home}
+   "/hello-world" {:get #'hello-world :post #'hello-world}
+   "/counter"     {:get #'counter}
+   "/counter/inc" {:post #'click}})
+
+(defn- allow [methods]
+  (->> (cond-> (keys methods) (:get methods) (conj :head))
+       (map #(str/upper-case (name %)))
+       sort
+       (str/join ", ")))
+
+(defn handler [{:keys [uri request-method] :as request}]
   ;; HEAD shares GET routes; libevent sends headers only and skips stream producers.
-  (let [method ({:head :get} (:request-method request) (:request-method request))]
-    (case [method (:uri request)]
-      [:get "/"] {:status 200 :headers {"Content-Type" "text/html; charset=utf-8"}
-                  :body home-page}
-      ([:get "/hello-world"] [:post "/hello-world"]) (hello-world request)
-      [:get "/counter"] (counter request)
-      [:post "/counter/inc"] (click request)
-      {:status 404 :headers {"Content-Type" "text/plain"} :body "Not found"})))
+  (if-let [methods (get routes uri)]
+    (if-let [f (get methods (if (= :head request-method) :get request-method))]
+      (f request)
+      {:status 405 :headers {"Allow" (allow methods) "Content-Type" "text/plain"}
+       :body "Method not allowed"})
+    {:status 404 :headers {"Content-Type" "text/plain"} :body "Not found"}))
 
 (defn -main [& args]
   (http/run-server #'handler {:port 8080 :join? true}))
