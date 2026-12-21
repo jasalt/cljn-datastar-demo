@@ -10,8 +10,10 @@ if [[ $name == repl ]]; then
   # Compile each definition before concurrent requests can invoke it.
   exec "${JANK:-jank}" --eager "${args[@]}" repl
 fi
-if [[ src/demo/server.hpp -nt target/headers.stamp || build -nt target/headers.stamp ]]; then
+# jank's module cache can miss header and some source edits; reset it on any change.
+if [[ ! -e target/sources.stamp ]] ||
+   [[ -n $(find build src test -newer target/sources.stamp \( -name build -o -name '*.hpp' -o -name '*.jank' \) -print -quit) ]]; then
   rm -rf target/native-cache
-  touch target/headers.stamp
+  touch target/sources.stamp
 fi
 "${JANK:-jank}" -O"${OPT:-0}" "${args[@]}" --build-dir target/native-cache compile "demo.$name" --name "$name"
