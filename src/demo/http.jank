@@ -70,7 +70,9 @@
       (respond! response))))
 
 (defn run-server
-  "Serves until SIGINT/SIGTERM, which also closes open streams."
-  [handler {:keys [port]}]
-  (when-not (cpp/demo_http.serve (adapter handler) port)
+  "Serves until SIGINT/SIGTERM. `threads` workers stay free for ordinary
+   requests; up to `max-streams` more serve open streams, beyond which stream
+   responses become 503."
+  [handler {:keys [port threads max-streams] :or {threads 8 max-streams 32}}]
+  (when-not (cpp/demo_http.serve (adapter handler) port threads max-streams)
     (throw (ex-info "HTTP server failed" {:port port}))))

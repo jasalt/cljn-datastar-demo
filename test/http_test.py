@@ -88,12 +88,17 @@ with server('probe', 18081, probe_log) as port:
                 assert last.get(t, -1) == i - 1, (t, i)
                 last[t] = i
             assert last == {t: 499 for t in range(4)}, last
+    # Streams beyond max-streams get 503; ordinary requests keep their workers.
     with ExitStack() as stack:
         for _ in range(3):
             res = stack.enter_context(request(port, '/park'))
             assert res.readline() == b'data: parked\n'
+        with request(port, '/park', 503) as res:
+            assert res.getheader('Retry-After') == '1'
+        start = monotonic()
         with request(port, '/closed') as res:
             assert res.read() == b'0'
+        assert monotonic() - start < .5
     # Idle streams notice the disconnect and run on-close.
     for _ in range(40):
         with request(port, '/closed') as res:

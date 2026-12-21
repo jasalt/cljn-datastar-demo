@@ -96,6 +96,10 @@ inline std::mutex streams_mutex;
 inline std::unordered_map<std::int64_t, std::shared_ptr<stream_state>> streams;
 inline std::int64_t next_stream_id = 0;
 inline size_t max_queued_bytes = 1 << 20;
+// Streams hold a worker for their whole life. Capping them below the pool size
+// keeps `threads` workers free for ordinary requests.
+inline std::atomic<int> active_streams{0};
+inline int max_streams = 32;
 
 inline std::shared_ptr<stream_state> find_stream(std::int64_t id) {
   std::lock_guard lock(streams_mutex);
@@ -229,8 +233,18 @@ inline void dispatch(object_ref handler, httplib::Request const &req, httplib::R
     if (producer.is_nil()) return;
     auto type = res.get_header_value("Content-Type");
     res.headers.erase("Content-Type");
+    if (++active_streams > max_streams) {
+      --active_streams;
+      res.headers.clear();
+      res.status = 503;
+      res.set_header("Retry-After", "1");
+      res.set_content("Too many open streams", "text/plain");
+      return;
+    }
+    // The releaser also runs for HEAD, where the provider never does.
     res.set_chunked_content_provider(type,
-      [run = root(producer), &req](size_t, httplib::DataSink &out) { return run_stream(*run, req, out); });
+      [run = root(producer), &req](size_t, httplib::DataSink &out) { return run_stream(*run, req, out); },
+      [](bool) { --active_streams; });
   } catch (...) {
     response = nullptr;
     log_error(req, "handler");
@@ -241,9 +255,12 @@ inline void dispatch(object_ref handler, httplib::Request const &req, httplib::R
 }
 
 inline void stop(int) { stopping = 1; }
-inline bool serve(object_ref handler, int port) {
+inline bool serve(object_ref handler, int port, int threads, int streams_cap) {
   httplib::Server server;
-  server.new_task_queue = [] { return new httplib::ThreadPool(8); };
+  max_streams = streams_cap;
+  server.new_task_queue = [=] {
+    return new httplib::ThreadPool(threads, threads + streams_cap);
+  };
   auto route = [f = root(handler)](auto const &req, auto &res) { dispatch(*f, req, res); };
   server.Get("/.*", route); // httplib also routes HEAD here and drops the body.
   server.Post("/.*", route);

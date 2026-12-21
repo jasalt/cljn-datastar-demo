@@ -40,4 +40,4 @@
                                                     (throw (ex-info "stream boom" {})))})}
     {:status 200 :headers {"Content-Type" "text/plain"} :body (pr-str req)}))
 
-(defn -main [& args] (http/run-server handle {:port 18081}))
+(defn -main [& args] (http/run-server handle {:port 18081 :threads 2 :max-streams 3}))
