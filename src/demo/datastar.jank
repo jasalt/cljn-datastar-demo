@@ -74,13 +74,13 @@
         mode (get opts patch-mode)
         vt (get opts use-view-transition)
         vt-sel (get opts view-transition-selector)
-        ns (get opts element-ns)]
+        el-ns (get opts element-ns)]
     (concat
       (when-not (blank? sel) [(str "selector " sel)])
       (when (and mode (not= mode pm-outer)) [(str "mode " mode)])
       (flag "useViewTransition " false vt)
       (when (and vt (not (blank? vt-sel))) [(str "viewTransitionSelector " vt-sel)])
-      (when (and ns (not= ns ns-html)) [(str "namespace " ns)]))))
+      (when (and el-ns (not= el-ns ns-html)) [(str "namespace " el-ns)]))))
 
 (defn patch-elements-event
   ([elements] (patch-elements-event elements {}))
@@ -121,9 +121,6 @@
   ([script opts]
    (patch-elements-event (script-tag script opts)
                          (assoc opts selector "body" patch-mode pm-append))))
-
-;; Kept for the original demo tests.
-(def elements-event patch-elements-event)
 
 ;; -----------------------------------------------------------------------------
 ;; Sending: each returns false once the client is gone.
