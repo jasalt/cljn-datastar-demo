@@ -145,6 +145,7 @@ struct exchange {
     std::string what = "unknown error";
     try { throw; }
     catch (object_ref const &e) { what = jank::runtime::to_string(e); }
+    catch (jank::error_ref const &e) { what = e->message.c_str(); }
     catch (std::exception const &e) { what = e.what(); }
     catch (...) {}
     std::cerr << "[demo.http] " << phase << " failed for " << method << ' ' << path << ": " << what << std::endl;

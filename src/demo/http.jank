@@ -32,20 +32,36 @@
   (let [data (ex-data e)]
     (throw (str (or (ex-message e) (pr-str e)) (when (seq data) (str " " (pr-str data)))))))
 
-(defn- respond! [out {:keys [status headers body]}]
-  (cpp/demo_http.status (cpp/unbox (:* demo_http.reply) out) status)
-  (doseq [[k v] headers]
-    (cpp/demo_http.header (cpp/unbox (:* demo_http.reply) out) k v))
-  (if-let [{:keys [on-open on-close]} (and (map? body) (::stream body))]
-    (let [sse (atom nil)]
-      ;; Called natively: (f id true) to open, (f id false) after closing.
-      (fn [id open?]
-        (try
-          (if open?
-            (when on-open (on-open (reset! sse (writer id))))
-            (when on-close (on-close (or @sse (writer id)))))
-          (catch cpp/jank.runtime.object_ref e (summarize e)))))
-    (do (cpp/demo_http.body (cpp/unbox (:* demo_http.reply) out) (or body "")) nil)))
+(defn- body-string
+  "Ring string, nil or seq-of-strings bodies."
+  [body]
+  (cond (string? body) body
+        (nil? body) ""
+        (sequential? body) (apply str body)
+        :else (throw (ex-info "Unsupported response body" {:body (pr-str body)}))))
+
+(defn- respond! [out response]
+  (when-not (map? response)
+    (throw (ex-info "Handler must return a response map" {:response (pr-str response)})))
+  (let [{:keys [status headers body] :or {status 200}} response
+        reply (cpp/unbox (:* demo_http.reply) out)]
+    (when-not (and (integer? status) (<= 100 status 599))
+      (throw (ex-info "Invalid response status" {:status (pr-str status)})))
+    (cpp/demo_http.status reply status)
+    ;; A sequential value repeats the field, e.g. several Set-Cookie headers.
+    (doseq [[k v] headers
+            v (if (sequential? v) v [v])]
+      (cpp/demo_http.header reply k (str v)))
+    (if-let [{:keys [on-open on-close]} (and (map? body) (::stream body))]
+      (let [sse (atom nil)]
+        ;; Called natively: (f id true) to open, (f id false) after closing.
+        (fn [id open?]
+          (try
+            (if open?
+              (when on-open (on-open (reset! sse (writer id))))
+              (when on-close (on-close (or @sse (writer id)))))
+            (catch cpp/jank.runtime.object_ref e (summarize e)))))
+      (do (cpp/demo_http.body reply (body-string body)) nil))))
 
 (defn params
   "Ring-style params: a single value is a string; repeats become a vector."

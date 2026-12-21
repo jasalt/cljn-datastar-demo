@@ -71,6 +71,12 @@ with server('probe', 18081, probe_log) as port:
     assert '"x-many" "a, b"' in data, data
     with request(port, '/error', 500) as res:
         assert res.read() == b'Internal server error'
+    # Ring defaults: status 200, repeated headers from a vector, seq body.
+    with request(port, '/ring') as res:
+        assert res.headers.get_all('Set-Cookie') == ['a=1', 'b=2']
+        assert res.read() == b'seq body'
+    with request(port, '/bad-status', 500):
+        pass
     with request(port, '/stream-error') as res:
         assert res.read1() == b'data: one\n\n'
     with request(port, '/stream') as res:
@@ -123,6 +129,7 @@ probe_log.seek(0)
 log = probe_log.read().decode()
 assert 'handler failed for GET /error' in log and 'handler boom' in log, log
 assert 'stream failed for GET /stream-error' in log and 'stream boom' in log, log
+assert 'handler failed for GET /bad-status' in log and 'unknown error' not in log, log
 
 
 def endpoint(signals):

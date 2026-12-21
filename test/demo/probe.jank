@@ -41,6 +41,9 @@
     "/park" {:status 200 :headers {"Content-Type" "text/event-stream"}
              :body (http/stream {:on-open (fn [sse] (sse "data: parked\n\n"))
                                  :on-close (fn [_] (swap! closed inc))})}
+    "/ring" {:headers {"Set-Cookie" ["a=1" "b=2"] "Content-Type" "text/plain"}
+             :body (list "seq " "body")}
+    "/bad-status" {:status "teapot" :body "x"}
     "/closed" {:status 200 :headers {"Content-Type" "text/plain"} :body (str @closed)}
     "/error" (throw (ex-info "handler boom" {}))
     "/stream-error" {:status 200 :headers {"Content-Type" "text/event-stream"}
