@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+mkdir -p target
+case ${1:-} in
+  event) args=(-I "$(pkg-config --variable=includedir libevent)" -L "$(pkg-config --variable=libdir libevent)" -levent) ;;
+  *) echo 'Usage: spike/run event [check]' >&2; exit 2 ;;
+esac
+cmd=(repl)
+if [[ ${2:-} == check ]]; then
+  file=target/check-$1.jank
+  printf "(require '[transport.%s :as http] '[transport.check :as test])\n(test/check http/run-server)\n" "$1" > "$file"
+  cmd=(run "$file")
+fi
+exec "${JANK:-jank}" --module-path spike -I spike "${args[@]}" "${cmd[@]}"

@@ -1,0 +1,30 @@
+(ns transport.event
+  (:require [transport.loop :as server])
+  (:include "transport/event.hpp"))
+
+(defn- respond [handler]
+  (fn [uri request]
+    (let [{:keys [status body]} (handler {:request-method :get :uri uri})
+          req (cpp/unbox (:* evhttp_request) request)
+          out (cpp/evhttp_request_get_output_buffer req)]
+      (cpp/evhttp_add_header (cpp/evhttp_request_get_output_headers req)
+                             "Content-Type" "text/event-stream")
+      (cpp/evhttp_send_reply_start req status cpp/nullptr)
+      (doseq [chunk body]
+        (let [s (cpp/cast cpp/std.string chunk)]
+          (cpp/evbuffer_add out (cpp/.data s) (cpp/.size s))
+          (cpp/evhttp_send_reply_chunk req out)))
+      (cpp/evhttp_send_reply_end req))))
+
+(defn- serve [port handler ready running]
+  (let [base (cpp/event_base_new)
+        http (cpp/evhttp_new base)
+        respond! (respond handler)]
+    (try
+      (when (zero? (cpp/evhttp_bind_socket http "127.0.0.1" port))
+        (deliver ready true)
+        (while @running (cpp/probe.tick http base respond!)))
+      (finally (cpp/evhttp_free http) (cpp/event_base_free base)))))
+
+(defn run-server [handler opts]
+  (server/run-server serve handler opts))

@@ -1,0 +1,15 @@
+(ns transport.loop)
+
+(defn run-server
+  "Run a short, nonblocking Ring handler on one future. Return a stop fn.
+   Pass #'handler to make new definitions visible on the next request."
+  [serve handler {:keys [port]}]
+  (let [ready (promise)
+        running (atom true)
+        task (future
+               (try (serve port handler ready running)
+                    (finally (deliver ready false))))]
+    (when-not @ready
+      @task
+      (throw (ex-info "Cannot listen" {:port port})))
+    (fn stop [] (reset! running false) @task)))

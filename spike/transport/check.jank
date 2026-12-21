@@ -1,0 +1,22 @@
+(ns transport.check)
+
+(defn handler [{:keys [request-method uri]}]
+  (if (= [:get "/events"] [request-method uri])
+    {:status 200 :body ["data: first\n\n" "data: second\n\n"]}
+    {:status 404 :body ["missing"]}))
+
+(defn- phase [label]
+  (println label)
+  (cpp/fflush cpp/nullptr)
+  (cpp/getchar))
+
+(defn check [run-server]
+  (let [start #(run-server #'handler {:port 18091})
+        stop (start)]
+    (try
+      (phase "ready")
+      (defn handler [_] {:status 200 :body ["data: changed\n\n"]})
+      (phase "redefined")
+      (finally (stop)))
+    (let [stop (start)]
+      (try (phase "restarted") (finally (stop))))))
