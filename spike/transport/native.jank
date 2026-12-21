@@ -1,0 +1,22 @@
+(ns transport.native
+  (:require [transport.loop :as server])
+  (:include "transport/native.hpp"))
+
+(defn- respond [handler]
+  (fn [uri reply]
+    (let [{:keys [status body]} (handler {:request-method :get :uri uri})
+          out (cpp/unbox (:* probe.reply) reply)]
+      (cpp/probe.status out status)
+      (doseq [chunk body] (cpp/probe.append out chunk)))))
+
+(defn- serve [port handler ready running]
+  (let [respond! (respond handler)
+        listener (cpp/probe.listen port)]
+    (when (cpp/!= listener cpp/nullptr)
+      (try
+        (deliver ready true)
+        (while @running (cpp/probe.tick listener respond!))
+        (finally (cpp/probe.destroy listener))))))
+
+(defn run-server [handler opts]
+  (server/run-server serve handler opts))

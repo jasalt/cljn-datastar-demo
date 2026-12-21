@@ -2,14 +2,24 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p target
-case ${1:-} in
+ns=${1:-}
+case $ns in
   event) args=(-I "$(pkg-config --variable=includedir libevent)" -L "$(pkg-config --variable=libdir libevent)" -levent) ;;
-  *) echo 'Usage: spike/run event [check]' >&2; exit 2 ;;
+  restinio)
+    ns=native
+    lib=target/lib$1.so
+    src=spike/transport/$1.cpp
+    if [[ $src -nt $lib || spike/transport/native.hpp -nt $lib ]]; then
+      "${CXX:-c++}" -std=c++20 -shared -fPIC -pthread -DBUILD_LISTENER "$src" \
+        $(pkg-config --cflags --libs fmt libllhttp) -o "$lib"
+    fi
+    args=(-L target -l"$1") ;;
+  *) echo 'Usage: spike/run event|restinio [check]' >&2; exit 2 ;;
 esac
 cmd=(repl)
 if [[ ${2:-} == check ]]; then
   file=target/check-$1.jank
-  printf "(require '[transport.%s :as http] '[transport.check :as test])\n(test/check http/run-server)\n" "$1" > "$file"
+  printf "(require '[transport.%s :as http] '[transport.check :as test])\n(test/check http/run-server)\n" "$ns" > "$file"
   cmd=(run "$file")
 fi
 exec "${JANK:-jank}" --module-path spike -I spike "${args[@]}" "${cmd[@]}"
