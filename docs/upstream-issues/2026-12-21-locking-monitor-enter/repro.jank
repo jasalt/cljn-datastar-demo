@@ -1,0 +1,12 @@
+;; clojure.core/locking expands to monitor-enter/monitor-exit, which jank
+;; doesn't define. Using it anywhere fails to analyze.
+(ns repro)
+
+(def counter (atom 0))
+
+(defn bump! []
+  (locking counter
+    (swap! counter inc)))
+
+(bump!)
+(println "counter" @counter)

@@ -1,0 +1,14 @@
+;; A native std::mutex through the cpp/ DSL works as a lock today.
+(ns control)
+
+(def lock (cpp/box (cpp/new cpp/std.mutex)))
+(def counter (atom 0))
+
+(defn bump! []
+  (let [m (cpp/unbox (:* std.mutex) lock)]
+    (cpp/.lock m)
+    (try (swap! counter inc)
+         (finally (cpp/.unlock m)))))
+
+(bump!)
+(println "counter" @counter)
