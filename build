@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")"
+include=${HTTPLIB_DIR:-../commons/cpp-httplib-sys/lib/cpp-httplib}
+if [[ ! -f $include/httplib.h ]]; then
+  echo "Set HTTPLIB_DIR to the cpp-httplib-sys header directory (see README.md)." >&2
+  exit 1
+fi
+name=${1:-core}
+# jank's module cache doesn't track native header edits.
+if [[ -f target/$name && src/demo/server.hpp -nt target/$name ]]; then
+  rm -rf "target/cache-$name"
+fi
+"${JANK:-jank}" -O"${OPT:-0}" -I src -I "$include" --module-path src:test \
+  --build-dir "target/cache-$name" compile "demo.$name" --name "$name"

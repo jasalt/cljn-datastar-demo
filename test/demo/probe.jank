@@ -1,0 +1,14 @@
+(ns demo.probe
+  (:require [demo.http :as http]))
+
+(defn handle [req]
+  (case (:uri req)
+    "/stream" {:status 200 :headers {"Content-Type" "text/event-stream"}
+               :body (http/stream (fn [send!]
+                                    (when (send! "data: one\n\n")
+                                      (cpp/jank.runtime.sleep 250)
+                                      (send! "data: two\n\n"))))}
+    "/error" (throw (ex-info "test" {}))
+    {:status 200 :headers {"Content-Type" "text/plain"} :body (pr-str req)}))
+
+(defn -main [& args] (http/run-server handle {:port 18081}))
