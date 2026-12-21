@@ -1,0 +1,5 @@
+;; Groups that do participate are correct; so is an empty group that matched.
+(ns control)
+
+(println "matched   " (pr-str (re-find #"a(b)?" "ab")))
+(println "empty     " (pr-str (re-find #"a(b*)" "a")))

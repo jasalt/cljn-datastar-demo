@@ -1,0 +1,9 @@
+;; An optional group that does not participate in the match should be nil.
+(ns repro)
+
+(println "re-find   " (pr-str (re-find #"a(b)?" "a")))
+(println "re-matches" (pr-str (re-matches #"a(b)?(c)" "ac")))
+(println "re-groups " (pr-str (let [m (re-matcher #"a(b)?" "a")] (re-find m) (re-groups m))))
+(println "re-seq    " (pr-str (re-seq #"x(y)?" "x xy")))
+;; Common idiom: does the optional suffix exist?
+(println "if-let    " (if-let [unit (nth (re-find #"(\d+)(px)?" "12") 2)] (str "unit " (pr-str unit)) "no unit"))

@@ -21,7 +21,8 @@
   "`:div#id.a.b` to [\"div\" \"id\" \"a b\"]."
   [tag]
   (let [[_ tag-name id classes] (re-find #"^([^#.]+)(?:#([^.]+))?((?:\.[^.]+)*)$" (name tag))]
-    ;; not-empty: an unmatched group may be "" rather than nil in ClojureNative.
+    ;; not-empty: an unmatched group is "" rather than nil in ClojureNative
+    ;; (docs/upstream-issues/2026-12-21-regex-unmatched-group-nil).
     [tag-name (not-empty id) (not-empty (str/join " " (remove empty? (str/split (or classes "") #"\."))))]))
 
 (defn- attr-str [attrs]
