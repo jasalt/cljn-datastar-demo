@@ -1,6 +1,23 @@
 (ns demo.http
+  (:refer-clojure :exclude [locking])
   (:require [clojure.string :as str])
   (:include "demo/server.hpp"))
+
+(defn lock
+  "A mutex for `locking`. clojure.core/locking needs monitor-enter, which
+   ClojureNative doesn't have yet. Not reentrant."
+  []
+  (cpp/box (cpp/new cpp/std.mutex)))
+
+(defn lock! [l] (cpp/.lock (cpp/unbox (:* std.mutex) l)))
+(defn unlock! [l] (cpp/.unlock (cpp/unbox (:* std.mutex) l)))
+
+(defmacro locking
+  "Like clojure.core/locking, but `l` must come from `lock`."
+  [l & body]
+  `(let [l# ~l]
+     (lock! l#)
+     (try ~@body (finally (unlock! l#)))))
 
 (defn stream
   "A streaming body. `(on-open sse)` runs on the request's worker thread once
