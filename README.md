@@ -22,6 +22,8 @@ curl --http1.1 -iN -G --data-urlencode 'datastar={"delay":150}' \
 
 The binary links libevent dynamically. For Nix, set `PKG_CONFIG_PATH="$(nix build --no-link --print-out-paths nixpkgs#libevent.dev)/lib/pkgconfig"` and export it. Override the compiler with `JANK=/path/to/jank` and optimization with `OPT=2`. Remove `target/native-cache` to reset the module cache.
 
+With Leiningen, `lein compile` builds `target/cljn-datastar-demo` through lein-jank; `jank-build.bb` adds `src/` and libevent via pkg-config.
+
 ## REPL
 
 Run `./build repl` instead of starting the binary. It sets the same native include and link paths and compiles definitions eagerly.
