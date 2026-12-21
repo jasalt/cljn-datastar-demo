@@ -50,7 +50,8 @@ with server('probe', 18081, probe_log) as port:
     with request(port, '/echo?q=one+two', method='POST', body='abc') as res:
         data = res.read().decode()
         for field in [':request-method :post', ':uri "/echo"', ':protocol "HTTP/1.1"',
-                      ':query-string "q=one+two"', '"q" "one two"', '"x-test" "yes"', ':body "abc"']:
+                      ':query-string "q=one+two"', ':server-port 18081',
+                      ':server-name "127.0.0.1"', ':remote-addr "127.0.0.1"', ':scheme :http', '"q" "one two"', '"x-test" "yes"', ':body "abc"']:
             assert field in data, data
         assert ':form-params' not in data, data
     conn = HTTPConnection('127.0.0.1', port, timeout=4)

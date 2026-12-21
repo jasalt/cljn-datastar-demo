@@ -81,12 +81,19 @@
               (assoc m k (if-let [old (get m k)] (str old ", " v) v))))
           {} pairs))
 
-(defn- adapter [handler]
-  (fn [[method path version] query query-pairs form-pairs header-pairs body out]
-    (let [request (cond-> {:request-method (keyword (str/lower-case method))
+(defn- adapter [handler port]
+  (fn [[method path version remote] query query-pairs form-pairs header-pairs body out]
+    (let [headers (headers header-pairs)
+          host (get headers "host")
+          request (cond-> {:server-port port
+                           ;; Host without its port; IPv6 literals keep brackets.
+                           :server-name (or (some->> host (re-find #"^(\[[^\]]*\]|[^:]*)") second not-empty)
+                                            "127.0.0.1")
+                           :remote-addr remote :scheme :http
+                           :request-method (keyword (str/lower-case method))
                            :uri path :protocol version :query-string (not-empty query)
                            :query-params (params query-pairs)
-                           :headers (headers header-pairs) :body body}
+                           :headers headers :body body}
                     form-pairs (assoc :form-params (params form-pairs)))
           response (try (handler request)
                         (catch cpp/jank.runtime.object_ref e (summarize e)))]
@@ -108,7 +115,7 @@
       (when-not (zero? (cpp/evhttp_bind_socket http "127.0.0.1" port))
         (throw (ex-info "HTTP bind failed" {:port port})))
       (when ready (deliver ready true))
-      (cpp/demo_http.serve http base (adapter handler) threads max-streams running cli?)
+      (cpp/demo_http.serve http base (adapter handler port) threads max-streams running cli?)
       (finally (cpp/evhttp_free http) (cpp/event_base_free base)))))
 
 (defn run-server

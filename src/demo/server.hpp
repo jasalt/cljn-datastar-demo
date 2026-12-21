@@ -105,7 +105,7 @@ inline void body(reply *r, std::string text) { r->body = std::move(text); }
 // Only the loop touches req. Handlers receive a copy of the input, never a socket.
 struct exchange {
   evhttp_request *req;
-  std::string method, path, version, query, input;
+  std::string method, path, version, remote, query, input;
   Fields headers;
   bool urlencoded = false;
   reply result;
@@ -129,6 +129,10 @@ struct exchange {
       default: method="GET";
     }
     version = r->minor ? "HTTP/1.1" : "HTTP/1.0";
+    char *peer = nullptr;
+    ev_uint16_t peer_port = 0;
+    evhttp_connection_get_peer(r->evcon,&peer,&peer_port);
+    if (peer) remote = peer;
     auto uri = evhttp_request_get_evhttp_uri(r);
     if (auto p = evhttp_uri_get_path(uri)) path = decode(p,false);
     if (auto q = evhttp_uri_get_query(uri)) query = q;
@@ -153,7 +157,7 @@ struct exchange {
   void dispatch(Root handler) {
     try {
       object_ref line = jank::runtime::obj::persistent_vector::empty();
-      for (auto &s : {method,path,version}) line = jank::runtime::conj(line,make_box(s));
+      for (auto &s : {method,path,version,remote}) line = jank::runtime::conj(line,make_box(s));
       auto producer = handler->call(line,make_box(query),form(query),
         urlencoded ? form(input) : object_ref{jank::runtime::jank_nil},pairs(headers),make_box(input),
         make_box<jank::runtime::obj::opaque_box>(&result,"demo_http::reply*"));
