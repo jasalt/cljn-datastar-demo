@@ -1,0 +1,29 @@
+(ns demo.datastar
+  (:require [clojure.data.json :as json]
+            [clojure.string :as str]
+            [demo.http :as http]))
+
+(defn read-signals
+  "GET signals as a string-keyed map, or nil for invalid input."
+  [request]
+  (if-let [raw (get-in request [:query-params "datastar"])]
+    (try
+      (let [signals (json/read-str raw)]
+        (when (map? signals) signals))
+      (catch cpp/std.exception _ nil)
+      (catch cpp/jank.runtime.object_ref _ nil))
+    {}))
+
+(defn elements-event [html]
+  (str "event: datastar-patch-elements\n"
+       (str/join "\n" (map #(str "data: elements " %)
+                            (str/split html #"\r\n|\r|\n" -1)))
+       "\n\n"))
+
+(defn patch-elements! [sse html]
+  (sse (elements-event html)))
+
+(defn ->sse-response [_request {:keys [on-open]}]
+  {:status 200
+   :headers {"Content-Type" "text/event-stream" "Cache-Control" "no-cache"}
+   :body (http/stream on-open)})

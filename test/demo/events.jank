@@ -1,0 +1,12 @@
+(ns demo.events
+  (:require [demo.datastar :as d*]))
+
+(defn -main [& args]
+  (assert (= {} (d*/read-signals {})))
+  (assert (= {"delay" 10} (d*/read-signals {:query-params {"datastar" "{\"delay\":10}"}})))
+  (doseq [raw ["" "[]" "{" "null" "12"]]
+    (assert (nil? (d*/read-signals {:query-params {"datastar" raw}}))))
+  (assert (= (str "event: datastar-patch-elements\n"
+                  "data: elements <p>\ndata: elements hi\ndata: elements </p>\n\n")
+             (d*/elements-event "<p>\r\nhi\r</p>")))
+  (println "Datastar event tests passed"))
