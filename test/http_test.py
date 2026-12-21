@@ -138,6 +138,23 @@ assert 'stream failed for GET /stream-error' in log and 'stream boom' in log, lo
 assert 'handler failed for GET /bad-status' in log and 'unknown error' not in log, log
 
 
+# SIGTERM lets a running handler finish its reply.
+with Popen(['target/probe']) as proc:
+    for _ in range(100):
+        try:
+            conn = HTTPConnection('127.0.0.1', 18081, timeout=4)
+            conn.request('GET', '/sleepy')
+            break
+        except ConnectionRefusedError:
+            sleep(.05)
+    sleep(.1)
+    proc.terminate()
+    res = conn.getresponse()
+    assert res.status == 200 and res.read() == b'finished'
+    assert proc.wait(timeout=8) == 0
+    conn.close()
+
+
 def endpoint(signals):
     return '/hello-world?' + urlencode({'datastar': signals})
 

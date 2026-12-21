@@ -258,11 +258,15 @@ struct server {
     auto r = s->req;
     if (!s->id) {
       if (!r) return true;
-      if (stop) { evhttp_connection_free(r->evcon); return true; }
-      if (!s->ready) return false;
+      // On stop, give running handlers a grace period to finish their reply.
+      if (!s->ready) {
+        if (!stop || std::chrono::steady_clock::now() < deadline) return false;
+        evhttp_connection_free(r->evcon);
+        return true;
+      }
       auto &res = s->result;
-      if (res.producer && active >= limit)
-        res = {503, {{"Retry-After","1"}}, "Too many open streams", {}};
+      if (res.producer && (stop || active >= limit))
+        res = {503, {{"Retry-After","1"}}, stop ? "Server stopping" : "Too many open streams", {}};
       for (auto &[k,v] : res.headers) evhttp_add_header(r->output_headers,k.c_str(),v.c_str());
       if (!res.producer) {
         evhttp_connection_set_closecb(r->evcon,nullptr,nullptr);
@@ -323,10 +327,12 @@ struct server {
     std::erase_if(requests,[&](State const &s){ return advance(s,stop,peek); });
   }
   unsigned turn = 0;
+  std::chrono::steady_clock::time_point deadline;
   void serve(evhttp *http, event_base *base, object_ref running) {
     evhttp_set_gencb(http,accept,this);
     while (jank::runtime::truthy(running.call())) tick(base,false);
     evhttp_set_gencb(http,nullptr,nullptr);
+    deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
     do { tick(base,true); } while (!requests.empty());
     tick(base,true); // flush final chunk terminators before freeing sockets
   }
