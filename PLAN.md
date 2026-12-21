@@ -1,5 +1,7 @@
 # ClojureNative Datastar demo
 
+Historical plan for the first blocking prototype. See [libevent](docs/libevent.md) for the current transport decision and [README](README.md) for usage.
+
 Proposed scope: a loopback HTTP/1.1 server with one finite, interactive SSE example. Demonstrate the Ring handler boundary and actual incremental delivery, not a complete Ring adapter or Datastar SDK.
 
 ## Reference points

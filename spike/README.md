@@ -1,9 +1,9 @@
 # Which listener feels most like Clojure?
 
-**Try libevent first.** All three let us serve a Var, redefine it live, and
+**Selected: libevent.** All three let us serve a Var, redefine it live, and
 stop the listener without leaving the REPL. Only libevent let us keep response
 construction and server setup in the ClojureNative `cpp/` DSL without building a
-separate shared object. The regular demo still uses cpp-httplib.
+separate shared object. The [main demo](../README.md) now uses libevent; `blocking-httplib` marks the old transport.
 
 ## Try it
 
@@ -81,8 +81,5 @@ stops and rebinds. Also tested live redefinition via `jank repl` for each.
 - One jank future drives each loop in 10 ms turns and calls the handler inline.
   A sleep or blocking handler stalls that loop, including shutdown. The Asio
   probes collect the entire response before writing. Don't run `greet!` here.
-- Before replacing the demo, test a retained stream across loop turns, client
-  disconnect and shutdown with writes pending. Keep native requests on the
-  loop thread. Schedule delayed work rather than sleeping, bound queued **and**
-  transport-buffered bytes, and preserve the existing generator and `on-close`
-  semantics. Then run the existing HTTP and Datastar suites against that port.
+- For retained streams, scheduled work, bounded writes and full HTTP/SDK tests,
+  see the [implementation results](../docs/libevent.md), not these probes.
