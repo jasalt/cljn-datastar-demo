@@ -21,6 +21,14 @@ using jank::runtime::make_box;
 using Fields = std::vector<std::pair<std::string,std::string>>;
 using Root = std::shared_ptr<object_ref>;
 
+// Shared limits; demo.http reads the request limits when it configures evhttp.
+constexpr size_t max_body = 1 << 20;        // request body bytes
+constexpr size_t max_headers = 64 << 10;    // request header bytes
+constexpr size_t max_pending = 1 << 20;     // queued + transport-buffered bytes per stream
+constexpr size_t max_queued = 1024;         // worker jobs and unadmitted requests before 503
+constexpr auto turn = std::chrono::milliseconds(10);  // loop turn; peek every 10th
+constexpr auto grace = std::chrono::seconds(5);       // shutdown wait for running handlers
+
 // Native queues aren't scanned by BDWGC. Keep callbacks rooted until the last job finishes.
 inline Root root(object_ref value) {
   auto p = new (GC_malloc_uncollectable(sizeof(object_ref))) object_ref(value);
@@ -54,7 +62,7 @@ struct pool {
   }
   bool full() {
     std::lock_guard lock(m);
-    return jobs.size() >= 1024;
+    return jobs.size() >= max_queued;
   }
   void submit(std::function<void()> job) {
     std::lock_guard lock(m);
@@ -196,7 +204,7 @@ inline bool send(int64_t id, std::string bytes) {
   if (!s) return false;
   std::lock_guard lock(s->m);
   if (s->closed) return false;
-  if (s->pending.size() + s->buffered + bytes.size() > (1u<<20)) {
+  if (s->pending.size() + s->buffered + bytes.size() > max_pending) {
     s->closed = s->overflow = true;
     return false;
   }
@@ -242,7 +250,7 @@ struct server {
   static void accept(evhttp_request *r, void *ctx) {
     auto &self = *static_cast<server *>(ctx);
     // Shed new requests, never cleanup jobs for streams already admitted.
-    if (self.tasks.full() || self.requests.size() >= size_t(self.limit)+1024) {
+    if (self.tasks.full() || self.requests.size() >= size_t(self.limit)+max_queued) {
       evhttp_send_error(r,503,nullptr); return;
     }
     auto s = std::make_shared<exchange>(r);
@@ -322,19 +330,19 @@ struct server {
     return true;
   }
   void tick(event_base *base, bool stop) {
-    timeval timeout{0,10000};
+    timeval timeout{0,int(std::chrono::microseconds(turn).count())};
     event_base_loopexit(base,&timeout);
     event_base_dispatch(base);
-    bool peek = ++turn % 10 == 0;
+    bool peek = ++turns % 10 == 0;
     std::erase_if(requests,[&](State const &s){ return advance(s,stop,peek); });
   }
-  unsigned turn = 0;
+  unsigned turns = 0;
   std::chrono::steady_clock::time_point deadline;
   void serve(evhttp *http, event_base *base, object_ref running) {
     evhttp_set_gencb(http,accept,this);
     while (jank::runtime::truthy(running.call())) tick(base,false);
     evhttp_set_gencb(http,nullptr,nullptr);
-    deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    deadline = std::chrono::steady_clock::now() + grace;
     do { tick(base,true); } while (!requests.empty());
     tick(base,true); // flush final chunk terminators before freeing sockets
   }

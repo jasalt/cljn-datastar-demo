@@ -129,7 +129,12 @@
                         (catch cpp/jank.runtime.object_ref e (summarize e)))]
       (respond! out response))))
 
-(defn- listen [handler {:keys [port threads max-streams] :or {threads 4 max-streams 2048}} ready running cli?]
+(def server-defaults {:threads 4 :max-streams 2048})
+
+(defn- listen
+  "Serves until `(running)` is false. `ready` is delivered once bound;
+   `signals?` installs SIGINT/SIGTERM handlers for a standalone process."
+  [handler {:keys [port threads max-streams ready running signals?]}]
   (when-not (and (integer? port) (<= 1 port 65535) (integer? threads) (<= 1 threads 256)
                  (integer? max-streams) (<= 0 max-streams 1000000))
     (throw (ex-info "Invalid port or concurrency limit" {:port port :threads threads :max-streams max-streams})))
@@ -138,27 +143,29 @@
     (try
       ;; GET POST HEAD PUT DELETE OPTIONS PATCH
       (cpp/evhttp_set_allowed_methods http 0x13f)
-      (cpp/evhttp_set_max_body_size http 1048576)
-      (cpp/evhttp_set_max_headers_size http 65536)
+      (cpp/evhttp_set_max_body_size http cpp/demo_http.max_body)
+      (cpp/evhttp_set_max_headers_size http cpp/demo_http.max_headers)
       ;; Ring sends only the Content-Type the handler set, not libevent's ISO-8859-1 HTML.
       (cpp/evhttp_set_default_content_type http cpp/nullptr)
       (when-not (zero? (cpp/evhttp_bind_socket http "127.0.0.1" port))
         (throw (ex-info "HTTP bind failed" {:port port})))
       (when ready (deliver ready true))
-      (cpp/demo_http.serve http base (adapter handler port) threads max-streams running cli?)
+      (cpp/demo_http.serve http base (adapter handler port) threads max-streams running (boolean signals?))
       (finally (cpp/evhttp_free http) (cpp/event_base_free base)))))
 
 (defn run-server
   "Start a loopback listener and return a stop function. Pass #'handler to
    see redefinitions without restarting. :join? true serves until SIGINT or
-   SIGTERM in a standalone process."
+   SIGTERM in a standalone process. Options: :port, :threads (4),
+   :max-streams (2048)."
   [handler opts]
-  (if (:join? opts)
-    (listen handler opts nil #(cpp/demo_http.running) true)
-    (let [ready (promise)
-          running (atom true)
-          task (future
-                 (try (listen handler opts ready #(deref running) false)
-                      (finally (deliver ready false))))]
-      (when-not @ready @task)
-      (fn stop [] (reset! running false) @task))))
+  (let [opts (merge server-defaults opts)]
+    (if (:join? opts)
+      (listen handler (assoc opts :running #(cpp/demo_http.running) :signals? true))
+      (let [ready (promise)
+            running (atom true)
+            task (future
+                   (try (listen handler (assoc opts :ready ready :running #(deref running)))
+                        (finally (deliver ready false))))]
+        (when-not @ready @task)
+        (fn stop [] (reset! running false) @task)))))
