@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-for bin in core probe events greeting sdk; do
+./build test unit
+for bin in core probe sdk; do
   ./build "$bin"
 done
-target/events
-target/greeting
 python3 test/http_test.py
 
 # Datastar's cross-SDK golden tests:

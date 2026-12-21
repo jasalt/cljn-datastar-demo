@@ -47,7 +47,7 @@ python3 test/repl.py   # real REPL, concurrent greetings, redefine, stop and reb
 python3 test/load.py   # Linux, port 8080, allow >2,000 file descriptors per process
 ```
 
-Requires Python 3 and free loopback ports 7331, 8080 and 18081. If `datastar-sdk-tests` is on `PATH`, in `~/go/bin` or set as `DATASTAR_SDK_TESTS`, the run ends with Datastar's cross-SDK golden suite against `test/demo/sdk.jank`; install it with `go install github.com/starfederation/datastar/sdk/tests/cmd/datastar-sdk-tests@latest`. Other tests cover signal decoding, exact event bytes, cancellation, HTTP mapping, error responses, incremental delivery, a concurrent request, repeated disconnects and shutdown. The browser check above is separate.
+Requires Python 3 and free loopback ports 7331, 8080 and 18081. If `datastar-sdk-tests` is on `PATH`, in `~/go/bin` or set as `DATASTAR_SDK_TESTS`, the run ends with Datastar's cross-SDK golden suite against `test/demo/sdk.jank`; install it with `go install github.com/starfederation/datastar/sdk/tests/cmd/datastar-sdk-tests@latest`. `./build test` runs the `clojure.test` unit tests in `test/demo/unit.jank` under the JIT. Other tests cover signal decoding, exact event bytes, cancellation, HTTP mapping, error responses, incremental delivery, a concurrent request, repeated disconnects and shutdown. The browser check above is separate.
 
 ## Design
 

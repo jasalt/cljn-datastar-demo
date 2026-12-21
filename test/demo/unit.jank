@@ -1,0 +1,89 @@
+(ns demo.unit
+  "Unit tests: request helpers, exact Datastar event text and greeting cancellation."
+  (:require [clojure.test :refer [deftest is run-tests]]
+            [demo.core :as app]
+            [demo.datastar :as d*]
+            [demo.http :as http]))
+
+(def pe "event: datastar-patch-elements\n")
+(def ps "event: datastar-patch-signals\n")
+
+(deftest request-helpers
+  (is (= {"a" "1" "b" ["2" "3" "2"]} (http/params [["a" "1"] ["b" "2"] ["b" "3"] ["b" "2"]])))
+  (is (= {"accept" "a, b" "x" "1"} (http/headers [["Accept" "a"] ["X" "1"] ["accept" "b"]]))))
+
+(deftest signals
+  ;; Query for GET/DELETE, body otherwise, as in the SDK.
+  (is (= {} (d*/read-signals {:request-method :get})))
+  (is (= {"delay" 10} (d*/read-signals {:request-method :get :query-params {"datastar" "{\"delay\":10}"}})))
+  (is (= {"delay" 5} (d*/read-signals {:request-method :post :body "{\"delay\":5}"})))
+  (is (= {} (d*/read-signals {:request-method :post :body ""})))
+  (is (= "{}" (d*/get-signals {:request-method :delete :query-params {"datastar" "{}"} :body "x"})))
+  (doseq [raw ["" "[]" "{" "null" "12" ["{}" "{}"]]]
+    (is (= nil (d*/read-signals {:request-method :get :query-params {"datastar" raw}}))))
+  (is (= true (d*/datastar-request? {:headers {"datastar-request" "true"}})))
+  (is (= false (d*/datastar-request? {:headers {}}))))
+
+(deftest element-patches
+  ;; Lines split like String.lines; blank elements are omitted.
+  (is (= (str pe "data: elements <p>\ndata: elements hi\ndata: elements </p>\n\n")
+         (d*/patch-elements-event "<p>\r\nhi\r</p>\n")))
+  (is (= (str pe "data: selector #toto\ndata: mode after\ndata: useViewTransition true\n"
+              "data: namespace svg\ndata: elements <div>hello</div> \ndata: elements <div>world!!!</div>\n\n")
+         (d*/patch-elements-event "<div>hello</div> \n<div>world!!!</div>"
+                                  {d*/selector "#toto" d*/patch-mode d*/pm-after
+                                   d*/use-view-transition true d*/element-ns d*/ns-svg})))
+  ;; Defaults are left to the client; vt selector requires view transitions.
+  (is (= (str pe "\n")
+         (d*/patch-elements-event "  " {d*/patch-mode d*/pm-outer d*/use-view-transition false
+                                        d*/element-ns d*/ns-html d*/selector " "
+                                        d*/view-transition-selector "#x"})))
+  (is (= (str pe "data: elements <div>hello</div>\ndata: elements <div>\ndata: elements world\ndata: elements </div>\n\n")
+         (d*/patch-elements-seq-event ["<div>hello</div>" "   " "<div>\nworld\n</div>"])))
+  (is (= (str pe "data: useViewTransition true\ndata: viewTransitionSelector #id\n\n")
+         (d*/patch-elements-seq-event [] {d*/use-view-transition true d*/view-transition-selector "#id"})))
+  (let [sent (atom [])]
+    (is (= true (d*/remove-element! (fn [e] (swap! sent conj e) true) "#target"
+                                    {d*/id "event1" d*/retry-duration 2000})))
+    (is (= [(str pe "id: event1\nretry: 2000\ndata: selector #target\ndata: mode remove\n\n")] @sent))))
+
+(deftest id-and-retry
+  (is (= (str ps "data: signals {}\n\n")
+         (d*/patch-signals-event "{}" {d*/id "" d*/retry-duration 1000})))
+  (is (= (str ps "data: signals {}\n\n") (d*/patch-signals-event "{}" {d*/retry-duration 0}))))
+
+(deftest signal-patches
+  ;; Raw JSON lines are kept.
+  (is (= (str ps "id: event1\nretry: 2000\ndata: onlyIfMissing true\ndata: signals {\"one\":1}\n\n")
+         (d*/patch-signals-event "{\"one\":1}" {d*/id "event1" d*/retry-duration 2000 d*/only-if-missing true})))
+  (is (= (str ps "data: signals {\ndata: signals \"one\": \"first signal\",\ndata: signals \"two\":  \n"
+              "data: signals \"second signal\"}\n\n")
+         (d*/patch-signals-event "{\n\"one\": \"first signal\",\n\"two\":  \n\"second signal\"}"))))
+
+(deftest scripts
+  (is (= (str pe "data: selector body\ndata: mode append\n"
+              "data: elements <script data-effect=\"el.remove()\">console.log('hello');</script>\n\n")
+         (d*/execute-script-event "console.log('hello');")))
+  (is (= (str pe "data: selector body\ndata: mode append\n"
+              "data: elements <script type=\"text/javascript\">x</script>\n\n")
+         (d*/execute-script-event "x" {d*/auto-remove false d*/attributes {:type "text/javascript"}})))
+  (let [sent (atom nil)]
+    (d*/console-log! #(reset! sent %) "\"</script><b>\n")
+    (is (= (str pe "data: selector body\ndata: mode append\n"
+                "data: elements <script data-effect=\"el.remove()\">console.log(\"\\\"<\\/script><b>\\n\")</script>\n\n")
+           @sent))))
+
+(deftest actions
+  (is (= "@get('/a/b')" (d*/sse-get "/a/b")))
+  (is (= "@put('/a/b', {includeLocal: true})" (d*/sse-put "/a/b" "{includeLocal: true}"))))
+
+(deftest greeting-stops-on-failed-send
+  ;; The first send succeeds, the second fails: no third send, result false.
+  (let [writes (atom 0)]
+    (is (false? (app/greet! (fn [_] (< (swap! writes inc) 2)) 0)))
+    (is (= 2 @writes))))
+
+(defn -main [& args]
+  (let [{:keys [fail error]} (run-tests 'demo.unit)]
+    (when (pos? (+ fail error))
+      (cpp/exit 1))))
