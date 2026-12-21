@@ -3,6 +3,7 @@
   (:require [clojure.test :refer [deftest is run-tests]]
             [demo.core :as app]
             [demo.datastar :as d*]
+            [demo.html :as h]
             [demo.http :as http]))
 
 (def pe "event: datastar-patch-elements\n")
@@ -82,6 +83,15 @@
   (let [writes (atom 0)]
     (is (false? (app/greet! (fn [_] (< (swap! writes inc) 2)) 0)))
     (is (= 2 @writes))))
+
+(deftest hiccup-html
+  (is (= "<p>a &lt;b&gt; &amp; &quot;c&quot;</p>" (h/html [:p "a <b> & \"c\""])))
+  (is (= "<div id=\"m\" class=\"a b\">1</div>" (h/html [:div#m.a.b 1])))
+  (is (= "<span class=\"x y\"></span>" (h/html [:span.x {:class "y"}])))
+  (is (= "<input type=\"number\" data-bind:delay>" (h/html [:input {:type "number" "data-bind:delay" true :hidden false}])))
+  (is (= "<ul><li>1</li><li>2</li></ul>" (h/html [:ul (for [i [1 2]] [:li i])])))
+  (is (= "<!doctype html><script>a < b</script>" (h/html (h/raw "<!doctype html>") [:script (h/raw "a < b")])))
+  (is (= "<a title=\"&#39;x&#39;\"></a>" (h/html [:a {:title "'x'"} nil]))))
 
 (defn -main [& args]
   (let [{:keys [fail error]} (run-tests 'demo.unit)]

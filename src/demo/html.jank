@@ -1,0 +1,56 @@
+(ns demo.html
+  "A small Hiccup-style renderer: `[:tag {:attr v} & children]` to a string.
+   Text and attribute values are escaped; `raw` marks trusted markup.
+   Keywords may carry `#id` and `.class`, as in Hiccup: `:div#message.big`."
+  (:require [clojure.string :as str]))
+
+(def ^:private void-tags
+  #{"area" "base" "br" "col" "embed" "hr" "img" "input" "link" "meta" "source" "track" "wbr"})
+
+(defn escape [s]
+  (str/escape (str s) {\& "&amp;" \< "&lt;" \> "&gt;" \" "&quot;" \' "&#39;"}))
+
+(defn raw
+  "Insert `s` unescaped, e.g. a doctype or a trusted script body."
+  [s]
+  {::raw (str s)})
+
+(defn- raw? [x] (and (map? x) (contains? x ::raw)))
+
+(defn- parse-tag
+  "`:div#id.a.b` to [\"div\" \"id\" \"a b\"]."
+  [tag]
+  (let [[_ tag-name id classes] (re-find #"^([^#.]+)(?:#([^.]+))?((?:\.[^.]+)*)$" (name tag))]
+    ;; not-empty: an unmatched group may be "" rather than nil in ClojureNative.
+    [tag-name (not-empty id) (not-empty (str/join " " (remove empty? (str/split (or classes "") #"\."))))]))
+
+(defn- attr-str [attrs]
+  (apply str
+         (for [[k v] attrs
+               :when (and (some? v) (not (false? v)))]
+           (if (true? v)
+             (str " " (name k))
+             (str " " (name k) "=\"" (escape v) "\"")))))
+
+(defn html
+  "Render nodes: vectors are elements, seqs splice, nil renders nothing and
+   other values become escaped text."
+  [& nodes]
+  (apply str
+         (for [node nodes]
+           (cond
+             (nil? node) ""
+             (raw? node) (::raw node)
+             (vector? node)
+             (let [[tag & body] node
+                   [tag-name id classes] (parse-tag tag)
+                   [attrs children] (let [a (first body)]
+                                      (if (and (map? a) (not (raw? a))) [a (rest body)] [{} body]))
+                   attrs (cond-> attrs
+                           id (assoc :id id)
+                           classes (update :class #(if % (str classes " " %) classes)))]
+               (if (void-tags tag-name)
+                 (str "<" tag-name (attr-str attrs) ">")
+                 (str "<" tag-name (attr-str attrs) ">" (apply html children) "</" tag-name ">")))
+             (seq? node) (apply html node)
+             :else (escape node)))))
