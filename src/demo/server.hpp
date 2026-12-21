@@ -75,9 +75,9 @@ inline object_ref pairs(Fields const &items) {
       jank::runtime::conj(jank::runtime::obj::persistent_vector::empty(), make_box(k)), make_box(v)));
   return result;
 }
-inline std::string decode(std::string text, bool plus = true) {
+inline std::string decode(std::string text) {
   size_t len = 0;
-  auto p = evhttp_uridecode(text.c_str(), plus, &len);
+  auto p = evhttp_uridecode(text.c_str(), 1, &len);
   if (!p) return {};
   std::string result(p, len);
   free(p);
@@ -134,7 +134,8 @@ struct exchange {
     evhttp_connection_get_peer(r->evcon,&peer,&peer_port);
     if (peer) remote = peer;
     auto uri = evhttp_request_get_evhttp_uri(r);
-    if (auto p = evhttp_uri_get_path(uri)) path = decode(p,false);
+    // Ring's :uri is the raw request path; %2F must not become a separator.
+    if (auto p = evhttp_uri_get_path(uri)) path = p;
     if (auto q = evhttp_uri_get_query(uri)) query = q;
     for (auto h = r->input_headers->tqh_first; h; h=h->next.tqe_next)
       headers.emplace_back(h->key,h->value);

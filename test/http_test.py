@@ -76,6 +76,8 @@ with server('probe', 18081, probe_log) as port:
     with request(port, '/ring') as res:
         assert res.headers.get_all('Set-Cookie') == ['a=1', 'b=2']
         assert res.read() == b'seq body'
+    with request(port, '/a%2Fb%20c') as res:
+        assert ':uri "/a%2Fb%20c"' in res.read().decode()
     # No libevent default (text/html; charset=ISO-8859-1) for untyped bodies.
     with request(port, '/untyped') as res:
         assert res.getheader('Content-Type') is None and res.read() == b'x'
