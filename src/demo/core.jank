@@ -65,6 +65,15 @@
 (defonce clicks (atom 0))
 (defonce watchers (atom #{}))
 
+(defonce counter-lock (cpp/box (cpp/new cpp/std.mutex)))
+
+(defn- serialized [f]
+  ;; Increment and enqueue form one operation, including the initial snapshot.
+  ;; ClojureNative doesn't yet implement clojure.core/locking.
+  (let [m (cpp/unbox (:* std.mutex) counter-lock)]
+    (cpp/.lock m)
+    (try (f) (finally (cpp/.unlock m)))))
+
 (defn- count-html [n] (str "<span id=\"count\">" n "</span>"))
 
 (defn broadcast! [html]
@@ -76,12 +85,12 @@
 (defn counter [request]
   (d*/->sse-response request
     {:on-open (fn [sse]
-                (swap! watchers conj sse)
-                (d*/patch-elements! sse (count-html @clicks)))
+                (serialized #(do (swap! watchers conj sse)
+                                 (d*/patch-elements! sse (count-html @clicks)))))
      :on-close (fn [sse] (swap! watchers disj sse))}))
 
 (defn click [request]
-  (broadcast! (count-html (swap! clicks inc)))
+  (serialized #(broadcast! (count-html (swap! clicks inc))))
   {:status 204})
 
 (defn handler [request]

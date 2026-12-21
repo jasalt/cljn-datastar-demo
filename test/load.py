@@ -57,9 +57,10 @@ async def exercise(pid):
         elapsed = monotonic() - start
         print('ordinary GET:', round(elapsed*1000, 1), 'ms')
         assert elapsed < .5
-    for n in range(1, 4):
-        _, writer = await connect('/counter/inc', 'POST')
+    clicks = await asyncio.gather(*(connect('/counter/inc', 'POST') for _ in range(5)))
+    for _, writer in clicks:
         writer.close()
+    for n in range(1, 6):
         await asyncio.gather(*(count(r, n) for r, _ in clients[N:]))
     assert stats(pid)[0] == threads
     return clients
