@@ -7,11 +7,12 @@
   "GET signals as a string-keyed map, or nil for invalid input."
   [request]
   (if-let [raw (get-in request [:query-params "datastar"])]
-    (try
-      (let [signals (json/read-str raw)]
-        (when (map? signals) signals))
-      (catch cpp/std.exception _ nil)
-      (catch cpp/jank.runtime.object_ref _ nil))
+    (when (string? raw)
+      (try
+        (let [signals (json/read-str raw)]
+          (when (map? signals) signals))
+        (catch cpp/std.exception _ nil)
+        (catch cpp/jank.runtime.object_ref _ nil)))
     {}))
 
 (defn elements-event [html]

@@ -52,12 +52,26 @@ inline void log_error(httplib::Request const &req, char const *phase) {
             << ": " << what << std::endl;
 }
 
+// Ordered [name value] pairs; demo.http builds Ring-shaped maps from them.
 template<class Pairs>
-inline object_ref fields(Pairs const &pairs) {
-  object_ref result = jank::runtime::obj::persistent_hash_map::empty();
-  for (auto const &[k, v] : pairs)
-    result = jank::runtime::assoc(result, make_box(k), make_box(v));
+inline object_ref pairs(Pairs const &items) {
+  object_ref result = jank::runtime::obj::persistent_vector::empty();
+  for (auto const &[k, v] : items)
+    result = jank::runtime::conj(result, jank::runtime::conj(
+      jank::runtime::conj(jank::runtime::obj::persistent_vector::empty(), make_box(k)), make_box(v)));
   return result;
+}
+
+// Decodes all pairs, including repeats httplib's Params would drop.
+inline object_ref decode_form(std::string const &text) {
+  std::vector<std::pair<std::string, std::string>> items;
+  httplib::detail::split(text.data(), text.data() + text.size(), '&', [&](char const *b, char const *e) {
+    std::string key, val;
+    httplib::detail::divide_query_pair(b, e, key, val);
+    if (!key.empty())
+      items.emplace_back(httplib::decode_query_component(key), httplib::decode_query_component(val));
+  });
+  return pairs(items);
 }
 
 inline void dispatch(object_ref handler, httplib::Request const &req, httplib::Response &res) {
@@ -65,9 +79,16 @@ inline void dispatch(object_ref handler, httplib::Request const &req, httplib::R
     thread_local worker_scope worker;
     auto const q = req.target.find('?');
     response = &res;
-    auto producer = handler.call(make_box(req.method), make_box(req.path), make_box(req.version),
-                                 make_box(q == std::string::npos ? "" : req.target.substr(q + 1)),
-                                 fields(req.params), fields(req.headers), make_box(req.body));
+    auto const query = q == std::string::npos ? std::string{} : req.target.substr(q + 1);
+    auto const form = req.is_multipart_form_data() ||
+      httplib::detail::extract_media_type(req.get_header_value("Content-Type")) != "application/x-www-form-urlencoded"
+      ? object_ref{ jank::runtime::jank_nil } : decode_form(req.body);
+    // Fixed-arity jank fns take at most 7 args, so the request line is one vector.
+    auto const line = jank::runtime::conj(jank::runtime::conj(jank::runtime::conj(
+      jank::runtime::obj::persistent_vector::empty(), make_box(req.method)),
+      make_box(req.path)), make_box(req.version));
+    auto producer = handler.call(line, make_box(query), decode_form(query), form,
+                                 pairs(req.headers), make_box(req.body));
     response = nullptr;
     if (producer.is_nil()) return;
     auto type = res.get_header_value("Content-Type");

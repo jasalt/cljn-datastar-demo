@@ -51,6 +51,23 @@ with server('probe', 18081, probe_log) as port:
         for field in [':request-method :post', ':uri "/echo"', ':protocol "HTTP/1.1"',
                       ':query-string "q=one+two"', '"q" "one two"', '"x-test" "yes"', ':body "abc"']:
             assert field in data, data
+        assert ':form-params' not in data, data
+    conn = HTTPConnection('127.0.0.1', port, timeout=4)
+    conn.request('POST', '/form?a=query&k=1&k=2&k=1', 'a=body&b=%20x',
+                 {'Content-Type': 'application/x-www-form-urlencoded'})
+    data = conn.getresponse().read().decode()
+    conn.close()
+    for field in [':query-params {"a" "query", "k" ["1" "2" "1"]}',
+                  ':form-params {"a" "body", "b" " x"}']:
+        assert field in data, data
+    conn = HTTPConnection('127.0.0.1', port, timeout=4)
+    conn.putrequest('GET', '/headers')
+    conn.putheader('X-Many', 'a')
+    conn.putheader('X-Many', 'b')
+    conn.endheaders()
+    data = conn.getresponse().read().decode()
+    conn.close()
+    assert '"x-many" "a, b"' in data, data
     with request(port, '/error', 500) as res:
         assert res.read() == b'Internal server error'
     with request(port, '/stream-error') as res:

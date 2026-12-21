@@ -24,14 +24,33 @@
            (catch cpp/jank.runtime.object_ref e (summarize e))))
     (do (cpp/demo_http.body (or body "")) nil)))
 
+(defn params
+  "Ring-style params: a single value is a string; repeats become a vector."
+  [pairs]
+  (reduce (fn [m [k v]]
+            (let [old (get m k)]
+              (assoc m k (cond (nil? old) v
+                               (vector? old) (conj old v)
+                               :else [old v]))))
+          {} pairs))
+
+(defn headers
+  "Lower-cased names; repeated fields are joined with \", \" as in Ring."
+  [pairs]
+  (reduce (fn [m [k v]]
+            (let [k (str/lower-case k)]
+              (assoc m k (if-let [old (get m k)] (str old ", " v) v))))
+          {} pairs))
+
 (defn- adapter [handler]
-  (fn [method path version query params headers body]
-    (let [response (try
-                     (handler {:request-method (keyword (str/lower-case method))
-                               :uri path :protocol version :query-string (not-empty query)
-                               :query-params params :body body
-                               :headers (into {} (map (fn [[k v]] [(str/lower-case k) v]) headers))})
-                     (catch cpp/jank.runtime.object_ref e (summarize e)))]
+  (fn [[method path version] query query-pairs form-pairs header-pairs body]
+    (let [request (cond-> {:request-method (keyword (str/lower-case method))
+                           :uri path :protocol version :query-string (not-empty query)
+                           :query-params (params query-pairs)
+                           :headers (headers header-pairs) :body body}
+                    form-pairs (assoc :form-params (params form-pairs)))
+          response (try (handler request)
+                        (catch cpp/jank.runtime.object_ref e (summarize e)))]
       (respond! response))))
 
 (defn run-server [handler {:keys [port]}]
