@@ -1,15 +1,20 @@
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$(dirname "$0")"
-include=${HTTPLIB_DIR:-../commons/cpp-httplib-sys/lib/cpp-httplib}
-if [[ ! -f $include/httplib.h ]]; then
-  echo "Set HTTPLIB_DIR to the cpp-httplib-sys header directory (see README.md)." >&2
-  exit 1
+include=${HTTPLIB_DIR:-target/cpp-httplib-sys}
+if [[ -z ${HTTPLIB_DIR:-} && ! -f $include/httplib.h ]]; then
+  mkdir -p "$include"
+  jar=target/cpp-httplib-sys.jar
+  curl -fsSL https://repo.clojars.org/org/jank-lang/commons/cpp-httplib-sys/2026.10-1/cpp-httplib-sys-2026.10-1.jar -o "$jar"
+  echo "f51b8146c6a83e183a1849275e21301842b9338138bdaeeafdcad419aaf91e5e  $jar" | sha256sum -c -
+  unzip -p "$jar" lib/cpp-httplib/httplib.h > "$include/httplib.h.tmp"
+  mv "$include/httplib.h.tmp" "$include/httplib.h"
 fi
 name=${1:-core}
 # jank's module cache doesn't track native header edits.
-if [[ -f target/$name && src/demo/server.hpp -nt target/$name ]]; then
-  rm -rf "target/cache-$name"
+if [[ src/demo/server.hpp -nt target/headers.stamp || $include/httplib.h -nt target/headers.stamp ]]; then
+  rm -rf target/native-cache
+  touch target/headers.stamp
 fi
 "${JANK:-jank}" -O"${OPT:-0}" -I src -I "$include" --module-path src:test \
-  --build-dir "target/cache-$name" compile "demo.$name" --name "$name"
+  --build-dir target/native-cache compile "demo.$name" --name "$name"
