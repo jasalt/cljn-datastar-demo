@@ -1,5 +1,6 @@
 (ns demo.probe
-  (:require [demo.http :as http]))
+  (:require [demo.datastar :as d*]
+            [demo.http :as http]))
 
 (def closed (atom 0))
 
@@ -43,6 +44,15 @@
                                  :on-close (fn [_] (swap! closed inc))})}
     "/ring" {:headers {"Set-Cookie" ["a=1" "b=2"] "Content-Type" "text/plain"}
              :body (list "seq " "body")}
+    ;; SDK-style options; on-exception reports failures from on-open and after!.
+    "/handled" (d*/->sse-response req
+                 {:status 201 :headers {"X-Extra" "1"}
+                  d*/on-open (fn [sse]
+                               (http/after! sse 0 #(throw (ex-info "late boom" {})))
+                               (throw (ex-info "open boom" {})))
+                  d*/on-exception (fn [sse e {:keys [phase]}]
+                                    (sse (str "data: " (name phase) " " (ex-message e) "\n\n"))
+                                    (= phase :after))})
     "/sleepy" (do (cpp/jank.runtime.sleep 300) {:status 200 :body "finished"})
     "/untyped" {:status 200 :body (http/stream {:on-open (fn [sse] (sse "x") (sse))})}
     "/bad-status" {:status "teapot" :body "x"}

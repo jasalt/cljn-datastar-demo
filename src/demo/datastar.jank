@@ -18,6 +18,9 @@
 (def only-if-missing          :d*.signals/only-if-missing)
 (def auto-remove              :d*.scripts/auto-remove)
 (def attributes               :d*.scripts/attributes)
+(def on-open                  :d*.sse/on-open)
+(def on-close                 :d*.sse/on-close)
+(def on-exception             :d*.sse/on-exception)
 
 (def pm-outer "outer")
 (def pm-inner "inner")
@@ -205,11 +208,21 @@
 
 (defn ->sse-response
   "`on-open` receives the SSE generator, which stays open after it returns:
-   keep it to send from other threads, and end it with `close-sse!`."
-  [_request {:keys [on-open on-close]}]
-  {:status 200
-   :headers {"Content-Type" "text/event-stream" "Cache-Control" "no-cache"}
-   :body (http/stream {:on-open on-open :on-close on-close})})
+   keep it to send from other threads, and end it with `close-sse!`.
+
+   Options, as in datastar-clojure's ring adapter: `:status` (default 200),
+   `:headers` merged over the SSE headers, and callbacks under the
+   `on-open`, `on-close` and `on-exception` keys (plain `:on-open` etc. too).
+   `(on-exception sse e ctx)` returning truthy closes the stream."
+  [request {:keys [status headers] :as opts}]
+  (let [opt #(or (get opts %1) (get opts %2))]
+    {:status (or status 200)
+     :headers (cond-> {"Content-Type" "text/event-stream" "Cache-Control" "no-cache"}
+                (= "HTTP/1.0" (:protocol request)) (assoc "Connection" "keep-alive")
+                true (merge headers))
+     :body (http/stream {:on-open (opt on-open :on-open)
+                         :on-close (opt on-close :on-close)
+                         :on-exception (opt on-exception :on-exception)})}))
 
 (defn close-sse!
   "Ends the stream after already queued events. True if it was open."

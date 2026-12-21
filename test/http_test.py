@@ -76,6 +76,10 @@ with server('probe', 18081, probe_log) as port:
     with request(port, '/ring') as res:
         assert res.headers.get_all('Set-Cookie') == ['a=1', 'b=2']
         assert res.read() == b'seq body'
+    with request(port, '/handled', 201) as res:
+        assert res.getheader('X-Extra') == '1'
+        assert res.getheader('Content-Type') == 'text/event-stream'
+        assert res.read() == b'data: on-open open boom\n\ndata: after late boom\n\n'
     with request(port, '/a%2Fb%20c') as res:
         assert ':uri "/a%2Fb%20c"' in res.read().decode()
     # No libevent default (text/html; charset=ISO-8859-1) for untyped bodies.

@@ -10,27 +10,38 @@
 
    `sse` is one function per response, so it can be kept in sets:
    `(sse bytes)` queues a write and
-   returns false once closed; `(sse)` closes, returning true if it was open."
-  [{:keys [on-open on-close]}]
-  {::stream {:on-open on-open :on-close on-close}})
+   returns false once closed; `(sse)` closes, returning true if it was open.
 
-(defn- writer [id]
-  (fn
-    ([] (cpp/demo_http.close id))
-    ([bytes] (cpp/demo_http.send id bytes))
-    ([ms f] (cpp/demo_http.after id ms f))))
-
-(defn after!
-  "Schedule one continuation on an open stream. Returns false if closed or
-   already scheduled. Closing cancels a pending continuation."
-  [sse ms f]
-  (sse ms f))
+   `(on-exception sse e {:phase :on-open|:after})` handles exceptions thrown by
+   on-open or an `after!` continuation; a truthy result closes the stream.
+   Without it, the exception is logged and the stream closed."
+  [{:keys [on-open on-close on-exception]}]
+  {::stream {:on-open on-open :on-close on-close :on-exception on-exception}})
 
 (defn- summarize
   "Rethrows `e` as a one-line string."
   [e]
   (let [data (ex-data e)]
     (throw (str (or (ex-message e) (pr-str e)) (when (seq data) (str " " (pr-str data)))))))
+
+(defn- guard [sse on-exception phase f]
+  (try (f)
+       (catch cpp/jank.runtime.object_ref e
+         (if on-exception
+           (when (on-exception sse e {:phase phase}) (sse))
+           (summarize e)))))
+
+(defn- writer [id on-exception]
+  (fn sse
+    ([] (cpp/demo_http.close id))
+    ([bytes] (cpp/demo_http.send id bytes))
+    ([ms f] (cpp/demo_http.after id ms #(guard sse on-exception :after f)))))
+
+(defn after!
+  "Schedule one continuation on an open stream. Returns false if closed or
+   already scheduled. Closing cancels a pending continuation."
+  [sse ms f]
+  (sse ms f))
 
 (defn- body-string
   "Ring string, nil or seq-of-strings bodies."
@@ -52,15 +63,17 @@
     (doseq [[k v] headers
             v (if (sequential? v) v [v])]
       (cpp/demo_http.header reply k (str v)))
-    (if-let [{:keys [on-open on-close]} (and (map? body) (::stream body))]
+    (if-let [{:keys [on-open on-close on-exception]} (and (map? body) (::stream body))]
       (let [sse (atom nil)]
         ;; Called natively: (f id true) to open, (f id false) after closing.
+        ;; on-close gets the same function that on-open saw, e.g. for `disj`.
         (fn [id open?]
-          (try
+          (let [sse (or @sse (reset! sse (writer id on-exception)))]
             (if open?
-              (when on-open (on-open (reset! sse (writer id))))
-              (when on-close (on-close (or @sse (writer id)))))
-            (catch cpp/jank.runtime.object_ref e (summarize e)))))
+              (when on-open (guard sse on-exception :on-open #(on-open sse)))
+              (when on-close
+                (try (on-close sse)
+                     (catch cpp/jank.runtime.object_ref e (summarize e))))))))
       (do (cpp/demo_http.body reply (body-string body)) nil))))
 
 (defn params
