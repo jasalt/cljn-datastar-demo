@@ -1,0 +1,67 @@
+(ns demo.core
+  (:require [demo.datastar :as d*]
+            [demo.http :as http]))
+
+(def home-page
+  "<!doctype html>
+<html lang='en'>
+<head>
+  <meta charset='utf-8'>
+  <meta name='viewport' content='width=device-width,initial-scale=1'>
+  <title>ClojureNative × Datastar</title>
+  <script type='module' src='https://cdn.jsdelivr.net/gh/starfederation/datastar@v1.0.5/bundles/datastar.js'></script>
+  <style>
+    body { margin: 0; background: #f5f4ed; color: #173c34; font: 1.1rem system-ui; }
+    main { max-width: 36rem; margin: 16vh auto; padding: 1.5rem; }
+    h1 { font: bold .85rem monospace; letter-spacing: .1em; text-transform: uppercase; }
+    #message { font: bold clamp(1.7rem,7vw,4rem) monospace; margin: 2rem 0; }
+    #message::after { content: '▎'; color: #ea6438; }
+    section { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; }
+    input,button { padding: .6rem; font: inherit; border: 1px solid; border-radius: .4rem; }
+    button { background: #173c34; color: white; cursor: pointer; }
+    button:disabled { opacity: .6; cursor: wait; }
+  </style>
+</head>
+<body>
+  <main data-signals:delay='100'>
+    <h1>ClojureNative × Datastar</h1>
+    <div id='message'>Ready</div>
+    <section>
+      <label for='delay'>Delay (ms)</label>
+      <input id='delay' type='number' min='0' max='500' data-bind:delay>
+      <button data-on:click=\"@get('/hello-world')\" data-indicator:busy
+              data-attr:disabled='$busy || $delay < 0 || $delay > 500'>Stream greeting</button>
+    </section>
+    <p>Each letter arrives in a separate server-sent event.</p>
+  </main>
+</body>
+</html>")
+
+(def message "Hello, world!")
+
+(defn greet! [sse delay-ms]
+  (loop [n 1]
+    (let [html (str "<div id=\"message\">" (subs message 0 n) "</div>")]
+      (cond
+        (not (d*/patch-elements! sse html)) false
+        (= n (count message)) true
+        :else (do (cpp/jank.runtime.sleep delay-ms)
+                  (recur (inc n)))))))
+
+(defn hello-world [request]
+  (let [signals (d*/read-signals request)
+        ms (get signals "delay" 100)]
+    (if (and signals (integer? ms) (<= 0 ms 500))
+      (d*/->sse-response request {:on-open #(greet! % ms)})
+      {:status 400 :headers {"Content-Type" "text/plain"}
+       :body "Expected JSON signals with an integer delay from 0 to 500 ms."})))
+
+(defn handler [request]
+  (case [(:request-method request) (:uri request)]
+    [:get "/"] {:status 200 :headers {"Content-Type" "text/html; charset=utf-8"}
+                :body home-page}
+    [:get "/hello-world"] (hello-world request)
+    {:status 404 :headers {"Content-Type" "text/plain"} :body "Not found"}))
+
+(defn -main [& args]
+  (http/run-server handler {:port 8080}))
