@@ -107,6 +107,16 @@ with server('probe', 18081, probe_log) as port:
         sleep(.05)
     else:
         raise AssertionError('on-close did not run for parked streams')
+    # Keep the socket open without consuming chunks. on-close must run
+    # before the client closes it, and other requests must still succeed.
+    with request(port, '/slow') as slow:
+        for _ in range(60):
+            with request(port, '/closed') as res:
+                if res.read() == b'4':
+                    break
+            sleep(.05)
+        else:
+            raise AssertionError('slow reader was not disconnected')
     with request(port, '/park') as res:
         res.readline()
 probe_log.seek(0)

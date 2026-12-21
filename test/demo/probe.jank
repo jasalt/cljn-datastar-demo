@@ -28,6 +28,15 @@
                                                            (dotimes [i 500]
                                                              (sse (str "data: " (pr-str {:t t :i i :v (vec (range 20))}) "\n\n"))))))]
                                     (future (run! deref writers) (sse))))})}
+    ;; A non-reading peer must hit the transport + pending byte limit,
+    ;; even though every individual write fits and the loop drains between writes.
+    "/slow" {:status 200 :headers {"Content-Type" "text/event-stream"}
+             :body (http/stream
+                     {:on-open (fn [sse]
+                                 (let [block (apply str (repeat 256 (apply str (repeat 1024 "x"))))]
+                                   (letfn [(pump [] (when (sse block) (http/after! sse 20 pump)))]
+                                     (pump))))
+                      :on-close (fn [_] (swap! closed inc))})}
     ;; Stays open until the client leaves or the server stops.
     "/park" {:status 200 :headers {"Content-Type" "text/event-stream"}
              :body (http/stream {:on-open (fn [sse] (sse "data: parked\n\n"))
