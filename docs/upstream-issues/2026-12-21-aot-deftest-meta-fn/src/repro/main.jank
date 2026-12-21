@@ -1,0 +1,9 @@
+(ns repro.main
+  (:require [clojure.test :refer [deftest is run-tests]]))
+
+;; deftest stores its body in the Var's :test metadata as (fn [] ...).
+(deftest passes (is (= 1 1)))
+
+(defn -main [& args]
+  (println "type of :test:" (type (:test (meta #'passes))))
+  (println (select-keys (run-tests 'repro.main) [:test :pass :fail :error])))
