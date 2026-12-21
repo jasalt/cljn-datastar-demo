@@ -144,6 +144,16 @@ with server('core', 8080) as port:
             assert monotonic() - start > .5, 'events were buffered'
             assert data.count(b'data: elements ') == 13
             assert data.endswith(b'Hello, world!</div>\n\n')
+    # More timers than workers: even while waiting for the second letter,
+    # all first letters and an unrelated response must be served promptly.
+    with ExitStack() as stack:
+        start = monotonic()
+        for _ in range(10):
+            res = stack.enter_context(request(port, endpoint('{"delay":500}')))
+            assert res.readline().startswith(b'event: ')
+        with request(port, '/') as res:
+            res.read()
+        assert monotonic() - start < 1
     # More disconnects than workers: leaked producers would stall the next GET.
     for _ in range(12):
         with request(port, endpoint('{"delay":500}')) as res:

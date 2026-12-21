@@ -106,6 +106,8 @@ struct exchange {
   std::mutex m;
   std::string pending;
   size_t buffered = 0;
+  Root timer;
+  std::chrono::steady_clock::time_point due;
   bool closed = false, overflow = false;
 
   explicit exchange(evhttp_request *r) : req(r) {
@@ -181,6 +183,17 @@ inline bool send(int64_t id, std::string bytes) {
     return false;
   }
   s->pending += bytes;
+  return true;
+}
+// A single stream-local continuation: no sleeping worker and no timer that
+// outlives its stream. The loop submits it only after the previous job exits.
+inline bool after(int64_t id, int ms, object_ref f) {
+  auto s = find_stream(id);
+  if (!s) return false;
+  std::lock_guard lock(s->m);
+  if (s->closed || s->timer) return false;
+  s->due = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+  s->timer = root(f);
   return true;
 }
 inline bool close(int64_t id) {
@@ -262,6 +275,18 @@ struct server {
         s->req = nullptr;
         evhttp_send_reply_end(r);
       }
+    }
+    if (!s->closed && !s->busy && s->timer && std::chrono::steady_clock::now() >= s->due) {
+      s->busy = true;
+      tasks.submit([s,f=std::move(s->timer)] {
+        try { f->call(); }
+        catch (...) {
+          s->log("timer");
+          std::lock_guard lock(s->m);
+          s->closed = true;
+        }
+        s->busy = false;
+      });
     }
     if (!s->closed || s->busy) return false;
     lock.unlock();

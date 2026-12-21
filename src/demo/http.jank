@@ -17,7 +17,14 @@
 (defn- writer [id]
   (fn
     ([] (cpp/demo_http.close id))
-    ([bytes] (cpp/demo_http.send id bytes))))
+    ([bytes] (cpp/demo_http.send id bytes))
+    ([ms f] (cpp/demo_http.after id ms f))))
+
+(defn after!
+  "Schedule one continuation on an open stream. Returns false if closed or
+   already scheduled. Closing cancels a pending continuation."
+  [sse ms f]
+  (sse ms f))
 
 (defn- summarize
   "Rethrows `e` as a one-line string."

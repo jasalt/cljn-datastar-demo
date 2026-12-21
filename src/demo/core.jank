@@ -44,20 +44,21 @@
 
 (def message "Hello, world!")
 
-(defn greet! [sse delay-ms]
-  (loop [n 1]
-    (let [html (str "<div id=\"message\">" (subs message 0 n) "</div>")]
-      (cond
-        (not (d*/patch-elements! sse html)) false
-        (= n (count message)) true
-        :else (do (cpp/jank.runtime.sleep delay-ms)
-                  (recur (inc n)))))))
+(defn greet!
+  ([sse ms] (greet! sse ms 1))
+  ([sse ms n]
+   (let [html (str "<div id=\"message\">" (subs message 0 n) "</div>")]
+     (cond
+       (not (d*/patch-elements! sse html)) false
+       (= n (count message)) (d*/close-sse! sse)
+       (zero? ms) (recur sse ms (inc n))
+       :else (http/after! sse ms #(greet! sse ms (inc n)))))))
 
 (defn hello-world [request]
   (let [signals (d*/read-signals request)
         ms (get signals "delay" 100)]
     (if (and signals (integer? ms) (<= 0 ms 500))
-      (d*/->sse-response request {:on-open (fn [sse] (d*/with-open-sse sse (greet! sse ms)))})
+      (d*/->sse-response request {:on-open #(greet! % ms)})
       {:status 400 :headers {"Content-Type" "text/plain"}
        :body "Expected JSON signals with an integer delay from 0 to 500 ms."})))
 
