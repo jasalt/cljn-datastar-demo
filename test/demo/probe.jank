@@ -43,6 +43,7 @@
                                  :on-close (fn [_] (swap! closed inc))})}
     "/ring" {:headers {"Set-Cookie" ["a=1" "b=2"] "Content-Type" "text/plain"}
              :body (list "seq " "body")}
+    "/untyped" {:status 200 :body (http/stream {:on-open (fn [sse] (sse "x") (sse))})}
     "/bad-status" {:status "teapot" :body "x"}
     "/closed" {:status 200 :headers {"Content-Type" "text/plain"} :body (str @closed)}
     "/error" (throw (ex-info "handler boom" {}))

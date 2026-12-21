@@ -103,6 +103,8 @@
       (cpp/evhttp_set_allowed_methods http 0x13f)
       (cpp/evhttp_set_max_body_size http 1048576)
       (cpp/evhttp_set_max_headers_size http 65536)
+      ;; Ring sends only the Content-Type the handler set, not libevent's ISO-8859-1 HTML.
+      (cpp/evhttp_set_default_content_type http cpp/nullptr)
       (when-not (zero? (cpp/evhttp_bind_socket http "127.0.0.1" port))
         (throw (ex-info "HTTP bind failed" {:port port})))
       (when ready (deliver ready true))
