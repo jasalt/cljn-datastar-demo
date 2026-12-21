@@ -1,17 +1,10 @@
 (ns demo.core
   (:require [clojure.string :as str]
             [demo.datastar :as d*]
+            [demo.html :as h]
             [demo.http :as http]))
 
-(def home-page
-  (str "<!doctype html>
-<html lang='en'>
-<head>
-  <meta charset='utf-8'>
-  <meta name='viewport' content='width=device-width,initial-scale=1'>
-  <title>ClojureNative × Datastar</title>
-  <script type='module' src='" d*/CDN-url "'></script>
-  <style>
+(def style "
     body { margin: 0; background: #f5f4ed; color: #173c34; font: 1.1rem system-ui; }
     main { max-width: 36rem; margin: 16vh auto; padding: 1.5rem; }
     h1 { font: bold .85rem monospace; letter-spacing: .1em; text-transform: uppercase; }
@@ -21,34 +14,41 @@
     input,button { padding: .6rem; font: inherit; border: 1px solid; border-radius: .4rem; }
     button { background: #173c34; color: white; cursor: pointer; }
     button:disabled { opacity: .6; cursor: wait; }
-  </style>
-</head>
-<body>
-  <main data-signals:delay='100'>
-    <h1>ClojureNative × Datastar</h1>
-    <div id='message'>Ready</div>
-    <section>
-      <label for='delay'>Delay (ms)</label>
-      <input id='delay' type='number' min='0' max='500' data-bind:delay>
-      <button data-on:click=\"" (d*/sse-get "/hello-world") "\" data-indicator:busy
-              data-attr:disabled='$busy || $delay < 0 || $delay > 500'>Stream greeting</button>
-    </section>
-    <p>Each letter arrives in a separate server-sent event.</p>
-    <section data-init=\"" (d*/sse-get "/counter") "\">
-      <button data-on:click=\"" (d*/sse-post "/counter/inc") "\">Shared clicks</button>
-      <span id='count'>…</span>
-    </section>
-    <p>Clicks are broadcast to every open tab.</p>
-  </main>
-</body>
-</html>"))
+  ")
+
+(def home-page
+  (h/html
+    (h/raw "<!doctype html>")
+    [:html {:lang "en"}
+     [:head
+      [:meta {:charset "utf-8"}]
+      [:meta {:name "viewport" :content "width=device-width,initial-scale=1"}]
+      [:title "ClojureNative × Datastar"]
+      [:script {:type "module" :src d*/CDN-url}]
+      [:style (h/raw style)]]
+     [:body
+      [:main {"data-signals:delay" "100"}
+       [:h1 "ClojureNative × Datastar"]
+       [:div#message "Ready"]
+       [:section
+        [:label {:for "delay"} "Delay (ms)"]
+        [:input#delay {:type "number" :min 0 :max 500 "data-bind:delay" true}]
+        [:button {"data-on:click" (d*/sse-get "/hello-world")
+                  "data-indicator:busy" true
+                  "data-attr:disabled" "$busy || $delay < 0 || $delay > 500"}
+         "Stream greeting"]]
+       [:p "Each letter arrives in a separate server-sent event."]
+       [:section {"data-init" (d*/sse-get "/counter")}
+        [:button {"data-on:click" (d*/sse-post "/counter/inc")} "Shared clicks"]
+        [:span#count "…"]]
+       [:p "Clicks are broadcast to every open tab."]]]]))
 
 (def message "Hello, world!")
 
 (defn greet!
   ([sse ms] (greet! sse ms 1))
   ([sse ms n]
-   (let [html (str "<div id=\"message\">" (subs message 0 n) "</div>")]
+   (let [html (h/html [:div#message (subs message 0 n)])]
      (cond
        (not (d*/patch-elements! sse html)) false
        (= n (count message)) (d*/close-sse! sse)
@@ -68,7 +68,7 @@
 
 (defonce counter-lock (http/lock))
 
-(defn- count-html [n] (str "<span id=\"count\">" n "</span>"))
+(defn- count-html [n] (h/html [:span#count n]))
 
 (defn broadcast! [html]
   (doseq [sse @watchers]
