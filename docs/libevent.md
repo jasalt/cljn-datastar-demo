@@ -4,12 +4,29 @@ All three [runnable spikes](../spike/README.md) passed live handler redefinition
 
 ## Implementation checklist
 
-- [ ] Replace the blocking transport; preserve Ring conversion and SDK tests.
-- [ ] Separate socket ownership from bounded handler workers and support REPL stop/rebind.
-- [ ] Retain streams across loop turns; bound pending writes; clean up on disconnect and shutdown.
-- [ ] Schedule greetings without sleeping workers.
-- [ ] Verify 1,000 idle HTTP connections, 1,000 streams, broadcast, slow readers, thread and memory use.
-- [ ] Compare clean build and binary size to `blocking-httplib`; verify the browser and document operation.
+- [x] Replace the blocking transport; preserve Ring conversion and SDK tests.
+- [x] Separate socket ownership from bounded handler workers and support REPL stop/rebind.
+- [x] Retain streams across loop turns; bound pending writes; clean up on disconnect and shutdown.
+- [x] Schedule greetings without sleeping workers.
+- [x] Verify 1,000 idle HTTP connections, 1,000 streams, broadcast, slow readers, thread and memory use.
+- [x] Compare clean build and binary size to `blocking-httplib`; verify the browser and document operation.
+
+## Implementation and evidence
+
+See [run and test instructions](../README.md). These are local Linux x86-64 observations, not throughput or latency guarantees. The default pool has four application workers. A single libevent loop owns sockets; it checks per-stream queues and monotonic deadlines in roughly 10 ms turns and checks for idle disconnects every tenth turn. This trades an O(open streams) scan for simple cross-thread ownership. The loop never calls a Ring handler directly. `http/after!` allows one pending continuation per stream. Arbitrarily blocking application callbacks can still exhaust workers or delay stop.
+
+- `test/run` passed the event, greeting, HTTP and official cross-SDK suites. The slow-reader probe sends 256 KiB blocks over multiple turns without consuming them. Its close callback must run before the client closes. The 1 MiB budget counts pending bytes and the sampled libevent output buffer, not kernel buffers or total process memory.
+- `test/repl.py` passed with 12 concurrent timed greetings, live Var redefinition, stop and same-port restart. `run-server` now returns a stop function by default; CLI callers set `:join? true`. A response is passed explicitly to the adapter rather than stored in a JIT thread-local.
+- `test/load.py` held 1,000 HTTP keep-alives **and** 1,000 SSE streams, delivered all five simultaneous counter updates in order to every listener and exited on SIGTERM in 134.4 ms with the clients connected. Serializing the increment plus enqueue fixed an observed out-of-order update. Thread count stayed at 12 including runtime threads.
+- A two-tab Chromium check showed the complete greeting and shared clicks from 0 to 3, including another click after closing one tab. No page errors.
+
+| Load stage | Process RSS | Increment per new connection | Ordinary GET |
+|---|---:|---:|---:|
+| Warm baseline | 34,148 KiB | — | — |
+| +1,000 idle HTTP | 39,196 KiB | 5.05 KiB | 6.7 ms |
+| +1,000 live counters | 42,632 KiB | 3.44 KiB | 7.6 ms |
+
+RSS deltas include allocator and GC effects; they are not object sizes. With jank 0.1-alpha, `-O0`, installed dependencies and `target/native-cache` removed before each `./build core`, the blocking baseline took 70.14 s and produced 14,688,664 bytes. The libevent build took 47.63 s and produced 10,495,184 bytes. These are single runs; the new binary links libevent 2.1.13 dynamically, so its size excludes the shared library.
 
 ## Original alternatives and design rationale
 
