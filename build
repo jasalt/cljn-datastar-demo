@@ -7,7 +7,8 @@ inc=$(pkg-config --variable=includedir libevent)
 lib=$(pkg-config --variable=libdir libevent)
 args=(-I src -I "$inc" -L "$lib" -levent --module-path src:test)
 if [[ $name == repl ]]; then
-  exec "${JANK:-jank}" "${args[@]}" repl
+  # Compile each definition before concurrent requests can invoke it.
+  exec "${JANK:-jank}" --eager "${args[@]}" repl
 fi
 if [[ src/demo/server.hpp -nt target/headers.stamp || build -nt target/headers.stamp ]]; then
   rm -rf target/native-cache
