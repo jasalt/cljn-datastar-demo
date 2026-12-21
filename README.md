@@ -1,6 +1,6 @@
 # ClojureNative × Datastar
 
-An HTTP/1.1 server with Ring-like handlers and a finite SSE stream. The browser sends the delay as a Datastar signal. The server sends 13 HTML patches, one per letter or punctuation mark, then closes the stream.
+An HTTP/1.1 server with Ring-like handlers and Datastar SSE streams. The browser sends the delay as a Datastar signal. The server sends 13 HTML patches, one per letter or punctuation mark, then closes the stream. A shared click counter is broadcast to every open tab over long-lived streams.
 
 ## Run (Linux)
 
@@ -11,7 +11,7 @@ Install ClojureNative (`jank` on PATH), Bash, curl, sha256sum and unzip. From th
 ./target/core
 ```
 
-Open <http://127.0.0.1:8080/> and click **Stream greeting**. Change the delay (0–500 ms) and repeat. The browser loads Datastar v1.0.5 from jsDelivr. No JS build is needed. Stop with Ctrl+C.
+Open <http://127.0.0.1:8080/> and click **Stream greeting**. Change the delay (0–500 ms) and repeat. Open a second tab and click **Shared clicks** to watch both update. The browser loads Datastar v1.0.5 from jsDelivr. No JS build is needed. Stop with Ctrl+C.
 
 To inspect the stream without the frontend:
 
@@ -34,8 +34,8 @@ Requires Python 3 and free loopback ports 7331, 8080 and 18081. If `datastar-sdk
 
 ## Design
 
-- `src/demo/core.jank` routes `GET /` (and `HEAD`) and `GET`/`POST /hello-world`. Missing delay defaults to 100 ms. Invalid signals return 400 before streaming starts.
+- `src/demo/core.jank` routes `GET /` (and `HEAD`), `GET`/`POST /hello-world`, `GET /counter` and `POST /counter/inc`. Missing delay defaults to 100 ms. Invalid signals return 400 before streaming starts. Counter streams are kept in an atom and written from the request thread that handles a click.
 - `src/demo/datastar.jank` follows the [datastar-clojure Hello World example](https://github.com/starfederation/datastar-clojure/tree/6326a636a6e087e90179ff21e89772482c10dc07/examples/hello-world). It ports the SDK's event API: `patch-elements!`, `patch-elements-seq!`, `remove-element!`, `patch-signals!`, `execute-script!`, `console-log!`, `console-error!`, `redirect!`, all options, `id`/`retry`, action helpers and `read-signals` (query for GET/DELETE, body otherwise). Script attributes and bodies are inserted verbatim, as in the SDK; the console and redirect helpers JSON-escape their argument.
 - `src/demo/http.jank` converts requests to maps and accepts `{:status ... :headers ... :body ...}`. Body is a string or `(http/stream {:on-open f :on-close g})`; `d*/->sse-response` builds one. Headers use lowercase keys, with repeats joined by `, `. `:query-params` and, for URL-encoded bodies, `:form-params` are separate; repeated names give a vector.
-- `src/demo/server.hpp` owns httplib callbacks, GC registration and rooting, and the stream lifecycle. As in the SDK, a stream stays open after `on-open` returns, until `close-sse!`, a disconnect or shutdown, and then `on-close` runs. The generator `sse` may be kept and called from any thread: the owning worker writes directly, and other threads queue under a mutex for the worker to drain in order. Sends return false once the stream is closed, the client left, the server is stopping or more than 1 MiB is pending. Idle streams check for disconnects every 200 ms. SIGINT/SIGTERM closes open streams within about 200 ms.
-- Each open stream still holds a worker. `run-server` takes `:threads` (default 8), workers kept for ordinary requests, and `:max-streams` (default 32), extra workers for streams; beyond that stream responses get 503 with `Retry-After`. This is a demo, not a high-fan-out server: thousands of streams need an event-driven server.
+- `src/demo/server.hpp` owns httplib callbacks, GC registration and rooting, and the stream lifecycle. As in the SDK, a stream stays open after `on-open` returns, until `close-sse!`, a disconnect or shutdown, and then `on-close` runs. The generator `sse` may be kept and called from any thread: the owning worker writes directly, and other threads queue under a mutex for the worker to drain in order. Sends return false once the stream is closed, the client left, the server is stopping or more than 1 MiB is pending. Idle streams check for disconnects every 200 ms.
+- Each open stream still holds a worker. `run-server` takes `:threads` (default 8), workers kept for ordinary requests, and `:max-streams` (default 32), extra workers for streams; beyond that stream responses get 503 with `Retry-After`. SIGINT/SIGTERM closes open streams within about 200 ms. This is a demo, not a high-fan-out server: thousands of streams need an event-driven server.

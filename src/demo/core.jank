@@ -33,6 +33,11 @@
               data-attr:disabled='$busy || $delay < 0 || $delay > 500'>Stream greeting</button>
     </section>
     <p>Each letter arrives in a separate server-sent event.</p>
+    <section data-init=\"" (d*/sse-get "/counter") "\">
+      <button data-on:click=\"" (d*/sse-post "/counter/inc") "\">Shared clicks</button>
+      <span id='count'>…</span>
+    </section>
+    <p>Clicks are broadcast to every open tab.</p>
   </main>
 </body>
 </html>"))
@@ -56,6 +61,28 @@
       {:status 400 :headers {"Content-Type" "text/plain"}
        :body "Expected JSON signals with an integer delay from 0 to 500 ms."})))
 
+(defonce clicks (atom 0))
+(defonce watchers (atom #{}))
+
+(defn- count-html [n] (str "<span id=\"count\">" n "</span>"))
+
+(defn broadcast! [html]
+  (doseq [sse @watchers]
+    ;; A false send means the tab left; on-close removes it too.
+    (when-not (d*/patch-elements! sse html)
+      (swap! watchers disj sse))))
+
+(defn counter [request]
+  (d*/->sse-response request
+    {:on-open (fn [sse]
+                (swap! watchers conj sse)
+                (d*/patch-elements! sse (count-html @clicks)))
+     :on-close (fn [sse] (swap! watchers disj sse))}))
+
+(defn click [request]
+  (broadcast! (count-html (swap! clicks inc)))
+  {:status 204})
+
 (defn handler [request]
   ;; HEAD shares GET routes; httplib sends headers only and skips stream producers.
   (let [method ({:head :get} (:request-method request) (:request-method request))]
@@ -63,6 +90,8 @@
       [:get "/"] {:status 200 :headers {"Content-Type" "text/html; charset=utf-8"}
                   :body home-page}
       ([:get "/hello-world"] [:post "/hello-world"]) (hello-world request)
+      [:get "/counter"] (counter request)
+      [:post "/counter/inc"] (click request)
       {:status 404 :headers {"Content-Type" "text/plain"} :body "Not found"})))
 
 (defn -main [& args]

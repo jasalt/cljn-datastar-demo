@@ -155,6 +155,18 @@ with server('core', 8080) as port:
         assert res.read().count(b'data: elements ') == 13
     with request(port, '/hello-world', 400, method='POST', body='{"delay":900}'):
         pass
+    # Clicks are broadcast to every open counter stream.
+    with request(port, '/counter') as a, request(port, '/counter') as b:
+        for res in (a, b):
+            assert res.readline() == b'event: datastar-patch-elements\n'
+            first = res.readline()
+            res.readline()
+        n = int(first.split(b'>')[1].split(b'<')[0])
+        with request(port, '/counter/inc', 204, method='POST'):
+            pass
+        for res in (a, b):
+            assert res.readline() == b'event: datastar-patch-elements\n'
+            assert res.readline() == b'data: elements <span id="count">%d</span>\n' % (n + 1)
 
 # SIGTERM ends open streams promptly instead of waiting for them.
 with Popen(['target/core']) as proc:
