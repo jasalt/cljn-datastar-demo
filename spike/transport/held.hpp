@@ -24,6 +24,7 @@ struct stream : std::enable_shared_from_this<stream> {
   bool queued = false;           // guarded by listener::m
   bool held_open = false;        // the handler asked to keep it open
   void *conn = nullptr;          // transport handle, loop thread only
+  void *aux = nullptr;           // transport-owned, loop thread only
   bool parked = false;           // transport is waiting for data, loop thread only
   std::string take(size_t max = SIZE_MAX) {
     std::lock_guard lock(m);
