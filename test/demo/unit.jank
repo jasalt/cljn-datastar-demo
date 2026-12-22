@@ -93,6 +93,22 @@
   (is (= "<!doctype html><script>a < b</script>" (h/html (h/raw "<!doctype html>") [:script (h/raw "a < b")])))
   (is (= "<a title=\"&#39;x&#39;\"></a>" (h/html [:a {:title "'x'"} nil]))))
 
+(deftest counter-heartbeat
+  (let [sent (atom [])
+        timers (atom [])
+        open (atom true)
+        sse (fn
+              ([bytes] (swap! sent conj bytes) @open)
+              ([ms f] (swap! timers conj [ms f]) true))]
+    (app/heartbeat! sse)
+    ((second (first @timers)))
+    (is (= [": keepalive\n\n" ": keepalive\n\n"] @sent))
+    (is (= [15000 15000] (map first @timers)))
+    ;; A closed stream schedules nothing more.
+    (reset! open false)
+    ((second (last @timers)))
+    (is (= 2 (count @timers)))))
+
 (defn -main [& args]
   (let [{:keys [fail error]} (run-tests 'demo.unit)]
     (when (pos? (+ fail error))

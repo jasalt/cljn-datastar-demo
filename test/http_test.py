@@ -279,6 +279,8 @@ with server('core', 8080) as port:
             assert res.readline() == b'event: datastar-patch-elements\n'
             first = res.readline()
             res.readline()
+            assert res.readline() == b': keepalive\n'
+            res.readline()
         n = int(first.split(b'>')[1].split(b'<')[0])
         with request(port, '/counter/inc', 204, method='POST'):
             pass
