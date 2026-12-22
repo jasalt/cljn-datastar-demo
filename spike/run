@@ -21,7 +21,7 @@ case $ns in
     ns=native; args=(-L target -l"$1") ;;
   levent) native levent levent.cpp libevent; ns=held; args=(-L target -llevent) ;;
   mhd) native mhd mhd.cpp libmicrohttpd; args=(-L target -lmhd) ;;
-  lws) native lws lws.cpp libwebsockets; args=(-L target -llws) ;;
+  lws) native lws lws.cpp libwebsockets openssl; args=(-L target -llws) ;;
   soup) native soup soup.cpp libsoup-3.0; args=(-L target -lsoup) ;;
   h2o) native h2o h2o.cpp libh2o-evloop openssl; args=(-L target -lh2o) ;;
   *) echo 'Usage: spike/run event|restinio|beast|levent|mhd|lws|soup|h2o [check|held]' >&2; exit 2 ;;
