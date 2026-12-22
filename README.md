@@ -22,6 +22,8 @@ curl --http1.1 -iN -G --data-urlencode 'datastar={"delay":150}' \
 
 The binary links libevent dynamically. For Nix, set `PKG_CONFIG_PATH="$(nix build --no-link --print-out-paths nixpkgs#libevent.dev)/lib/pkgconfig"` and export it. Without a flake registry, use `nix build --no-link --print-out-paths --impure --expr 'with import <nixpkgs-path> {}; libevent.dev'` instead. Override the compiler with `JANK=/path/to/jank` and optimization with `OPT=2`. Remove `target/native-cache` to reset the module cache.
 
+If a binary exits with `symbol lookup error ... GLIBC_PRIVATE`, its loader and libc come from different glibc builds (seen with a Nix-built jank on Fedora). List the glibc and libstdc++ directories that `ldd "$JANK"` shows in `RUNTIME_LIBS`, colon-separated, and rebuild.
+
 With Leiningen, `lein compile` builds `target/cljn-datastar-demo` through lein-jank; `jank-build.bb` adds `src/` and libevent via pkg-config.
 
 ## REPL

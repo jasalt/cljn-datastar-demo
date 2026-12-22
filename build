@@ -5,7 +5,11 @@ name=${1:-core}
 mkdir -p target
 inc=$(pkg-config --variable=includedir libevent)
 lib=$(pkg-config --variable=libdir libevent)
-args=(-I src -I "$inc" -L "$lib" -levent --module-path src:test)
+# RUNTIME_LIBS: colon-separated directories to link against and search first at run time.
+args=(-I src -I "$inc")
+IFS=: read -ra runtime <<<"${RUNTIME_LIBS:-}"
+for dir in "${runtime[@]}"; do args+=(-L "$dir"); done
+args+=(-L "$lib" -levent --module-path src:test)
 if [[ $name == repl ]]; then
   # Compile each definition before concurrent requests can invoke it.
   exec "${JANK:-jank}" --eager "${args[@]}" repl
