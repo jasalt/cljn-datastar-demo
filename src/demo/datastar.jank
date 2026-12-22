@@ -214,9 +214,7 @@
   [request {:keys [status headers] :as opts}]
   (let [opt #(or (get opts %1) (get opts %2))]
     {:status (or status 200)
-     :headers (cond-> {"Content-Type" "text/event-stream" "Cache-Control" "no-cache"}
-                (= "HTTP/1.0" (:protocol request)) (assoc "Connection" "keep-alive")
-                true (merge headers))
+     :headers (merge {"Content-Type" "text/event-stream" "Cache-Control" "no-cache"} headers)
      :body (http/stream {:on-open (opt on-open :on-open)
                          :on-close (opt on-close :on-close)
                          :on-exception (opt on-exception :on-exception)})}))

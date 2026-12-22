@@ -3,6 +3,7 @@
             [demo.http :as http]))
 
 (def closed (atom 0))
+(def fired (atom 0))
 
 (defn handle [req]
   (case (:uri req)
@@ -42,7 +43,13 @@
     "/park" {:status 200 :headers {"Content-Type" "text/event-stream"}
              :body (http/stream {:on-open (fn [sse] (sse "data: parked\n\n"))
                                  :on-close (fn [_] (swap! closed inc))})}
-;; A stream callback that never returns must not hold shutdown forever.
+    ;; The continuation comes due while both workers are busy; see http_test.py.
+    "/cancel" {:status 200 :headers {"Content-Type" "text/event-stream"}
+               :body (http/stream {:on-open (fn [sse]
+                                              (http/after! sse 100 #(swap! fired inc))
+                                              (sse "data: armed\n\n"))})}
+    "/fired" {:status 200 :body (str @fired)}
+    ;; A stream callback that never returns must not hold shutdown forever.
     "/stuck" {:status 200 :headers {"Content-Type" "text/event-stream"}
               :body (http/stream {:on-open (fn [sse] (sse "data: stuck\n\n") (cpp/jank.runtime.sleep 60000))})}
     ;; Returns just after the grace period, while the process is still stopping.

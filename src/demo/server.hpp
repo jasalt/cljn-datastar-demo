@@ -141,9 +141,14 @@ struct wakeup {
   int fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
   std::mutex m;
   std::vector<std::shared_ptr<exchange>> ready;
+  bool stopped = false;
   ~wakeup() { ::close(fd); }
   void push(std::shared_ptr<exchange> s) {
-    { std::lock_guard lock(m); ready.push_back(std::move(s)); }
+    {
+      std::lock_guard lock(m);
+      if (stopped) return;
+      ready.push_back(std::move(s));
+    }
     uint64_t one = 1;
     (void)!::write(fd, &one, sizeof one);
   }
@@ -152,6 +157,11 @@ struct wakeup {
     (void)!::read(fd, &n, sizeof n);
     std::lock_guard lock(m);
     return std::exchange(ready, {});
+  }
+  // Entries own exchanges, which own this: once the loop is gone, keep none.
+  void stop() {
+    { std::lock_guard lock(m); stopped = true; }
+    take();
   }
 };
 
@@ -325,13 +335,13 @@ struct server {
   std::shared_ptr<wakeup> wake = std::make_shared<wakeup>();
   std::unordered_map<exchange *,State> requests;
   server(object_ref f, int threads, int cap) : handler(root(f)), tasks(pool::start(threads)), limit(cap) {}
-  // Late on-close jobs still notify; drop those entries so they don't cycle.
+  // Late callbacks, even on detached workers, still notify; stop accepting those.
   // A callback still running after the grace period keeps its worker; let it go.
   ~server() {
     // Queued on-close jobs get at least a second after the grace period.
     if (!tasks->join(std::max(deadline, std::chrono::steady_clock::now() + std::chrono::seconds(1))))
       std::cerr << "[demo.http] stopped with callbacks still running; their workers were detached" << std::endl;
-    wake->take();
+    wake->stop();
   }
   static void accept(evhttp_request *r, void *ctx) {
     auto &self = *static_cast<server *>(ctx);
@@ -385,6 +395,12 @@ struct server {
         evhttp_send_reply(r,res.code,nullptr,nullptr);
         return true;
       }
+      if (!r->minor) {
+        // HTTP/1.0 has no chunks: only closing the connection can end a stream.
+        // libevent decides from the request header, so override keep-alive there.
+        while (!evhttp_remove_header(r->input_headers,"Connection")) {}
+        evhttp_add_header(r->input_headers,"Connection","close");
+      }
       evhttp_send_reply_start(r,res.code,nullptr);
       s->buffered = evbuffer_get_length(bufferevent_get_output(evhttp_connection_get_bufferevent(r->evcon)));
       { std::lock_guard lock(registry); streams[s->id = ++next_id] = s; }
@@ -418,7 +434,9 @@ struct server {
       else {
         s->busy = true;
         tasks->submit([s,f=std::move(s->timer)] {
-          try { f->call(); }
+          bool cancelled; // closed while this job was queued
+          { std::lock_guard lock(s->m); cancelled = s->closed; }
+          try { if (!cancelled) f->call(); }
           catch (...) {
             s->log("timer");
             std::lock_guard lock(s->m);

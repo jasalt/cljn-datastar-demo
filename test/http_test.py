@@ -151,6 +151,18 @@ with server('probe', 18081, probe_log) as port:
             raise AssertionError('slow reader was not disconnected')
     with request(port, '/park') as res:
         res.readline()
+    # Closing a stream cancels a continuation that is due but still waiting for a worker.
+    with ExitStack() as stack:
+        with request(port, '/cancel') as res:
+            assert res.readline() == b'data: armed\n'
+            for _ in range(2):
+                conn = HTTPConnection('127.0.0.1', port, timeout=4)
+                stack.callback(conn.close)
+                conn.request('GET', '/sleepy')
+            sleep(.2)
+        sleep(.3)
+        with request(port, '/fired') as res:
+            assert res.read() == b'0'
     # A client that half-closes and then resets while its reply is pending
     # makes the write raise SIGPIPE, which must not kill the server.
     for _ in range(5):
@@ -268,6 +280,14 @@ with server('core', 8080) as port:
             assert res.readline().startswith(b'event: ')
     with request(port, endpoint('{"delay":0}')) as res:
         assert res.read().count(b'data: elements ') == 13
+    # HTTP/1.0 streams end by closing the connection, even if keep-alive was requested.
+    for extra in ['', 'Connection: keep-alive\r\n']:
+        with socket.create_connection(('127.0.0.1', port), timeout=4) as raw:
+            raw.sendall(f'GET {endpoint("{\"delay\":0}")} HTTP/1.0\r\n{extra}\r\n'.encode())
+            with raw.makefile('rb') as f:
+                head, _, data = f.read().partition(b'\r\n\r\n')
+        assert b'keep-alive' not in head and b'Content-Length' not in head, head
+        assert data.count(b'data: elements ') == 13, data
     # Non-GET Datastar actions send signals in the body.
     with request(port, '/hello-world', method='POST', body='{"delay":0}') as res:
         assert res.read().count(b'data: elements ') == 13
