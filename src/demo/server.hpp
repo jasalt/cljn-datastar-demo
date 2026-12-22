@@ -6,6 +6,8 @@
 #include <event2/buffer.h>
 #include <event2/bufferevent.h>
 #include <gc/gc.h>
+#include <pthread.h>
+#include <signal.h>
 #include <sys/eventfd.h>
 #include <unistd.h>
 #include <atomic>
@@ -288,6 +290,23 @@ inline bool close(int64_t id) {
   return was_open;
 }
 
+// A write to a reset peer raises SIGPIPE, which libevent doesn't suppress. Block
+// it on the loop thread only, the sole writer, so a host REPL keeps its handlers.
+struct sigpipe_block {
+  sigset_t pipe, previous;
+  sigpipe_block() {
+    sigemptyset(&pipe);
+    sigaddset(&pipe,SIGPIPE);
+    pthread_sigmask(SIG_BLOCK,&pipe,&previous);
+  }
+  ~sigpipe_block() {
+    if (sigismember(&previous,SIGPIPE)) return;
+    timespec now{};
+    while (sigtimedwait(&pipe,nullptr,&now) == SIGPIPE) {} // discard before unblocking
+    pthread_sigmask(SIG_SETMASK,&previous,nullptr);
+  }
+};
+
 struct server {
   Root handler;
   std::shared_ptr<pool> tasks;
@@ -428,6 +447,7 @@ struct server {
     event_base_dispatch(base);
   }
   void serve(evhttp *http, event_base *ev, object_ref running) {
+    sigpipe_block blocked;
     base = ev;
     auto notice = event_new(base,wake->fd,EV_READ|EV_PERSIST,woken,this);
     event_add(notice,nullptr);

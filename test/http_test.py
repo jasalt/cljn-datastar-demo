@@ -1,6 +1,7 @@
 """Exercise the compiled ClojureNative binaries over real HTTP/1.1 connections."""
 import re
 import socket
+import struct
 from contextlib import ExitStack, contextmanager
 from http.client import HTTPConnection
 from subprocess import PIPE, Popen
@@ -148,6 +149,16 @@ with server('probe', 18081, probe_log) as port:
             raise AssertionError('slow reader was not disconnected')
     with request(port, '/park') as res:
         res.readline()
+    # A client that half-closes and then resets while its reply is pending
+    # makes the write raise SIGPIPE, which must not kill the server.
+    for _ in range(5):
+        with socket.create_connection(('127.0.0.1', port)) as raw:
+            raw.sendall(b'GET /sleepy HTTP/1.1\r\nHost: x\r\n\r\n')
+            sleep(.05)
+            raw.shutdown(socket.SHUT_WR)
+            raw.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack('ii', 1, 0))
+    with request(port, '/sleepy') as res:
+        assert res.read() == b'finished'
 probe_log.seek(0)
 log = probe_log.read().decode()
 assert 'handler failed for GET /error' in log and 'handler boom' in log, log
