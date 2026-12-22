@@ -72,6 +72,16 @@ The JIT test holds 50 idle TCP connections, checks HTTP status, content type
 and two finite SSE records, redefines the handler, checks the changed body,
 stops and rebinds. Also tested live redefinition via `jank repl` for each.
 
+## Held streams: five transports
+
+`spike/held_check.py NAME` (NAME is `levent`, `mhd`, `lws`, `soup` or `h2o`) tests what the finite probes
+couldn't: a push from another thread into a held stream, a client leaving a silent stream,
+the same with a heartbeat write, idle CPU with 200 streams, and three stop/start cycles in one JIT process
+with those streams open. All five share `transport/held.hpp` and `held.jank`; each adds one `.cpp`.
+Results and recommendations are in the [libevent decision](../docs/libevent.md#broader-transport-comparison-2026-12-22).
+Build dependencies (`pkg-config` names): libevent, libmicrohttpd, libwebsockets with openssl, libsoup-3.0, and libh2o-evloop with openssl and zlib.
+Take them from the nixpkgs that built jank, or the JIT may fail to load them with a bare "Symbols not found".
+
 ## What the probes don't prove
 
 - Only GET without query parameters is modeled. The request map hardcodes

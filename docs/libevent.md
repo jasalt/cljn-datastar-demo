@@ -38,6 +38,64 @@ See [run and test instructions](../README.md). These are local Linux x86-64 obse
 
 RSS deltas include allocator and GC effects; they are not object sizes. With jank 0.1-alpha, `-O0`, installed dependencies and `target/native-cache` removed before each `./build core`, the blocking baseline took 70.14 s and produced 14,688,664 bytes. The libevent build took 47.63 s and produced 10,495,184 bytes. These are single runs; the new binary links libevent 2.1.13 dynamically, so its size excludes the shared library.
 
+## Broader transport comparison (2026-12-22)
+
+The first three spikes only served finite bodies, which doesn't separate transports. A second harness, [`spike/held_check.py`](../spike/held_check.py), holds streams open and asks four questions of each transport, in a single JIT process:
+
+1. **Cross-thread push**: can a `future` push into a held stream after the handler returned?
+2. **Idle disconnect**: does a client leaving a silent stream reach `on-close` without the app writing?
+3. **Writable/drain bounding**: can queued bytes be bounded by what the socket has accepted?
+4. **Stop with held streams**: can the listener stop and restart three times in one process with 200 streams open?
+
+Every transport implements the same small `listener` interface ([`held.hpp`](../spike/transport/held.hpp), 163 lines, shared) behind the same jank namespace ([`held.jank`](../spike/transport/held.jank), 31 lines). `levent.cpp` mirrors the demo's eventfd design and is the reference. Libraries came from the nixpkgs revision jank was built with (`02f5696`); see the glibc note below.
+
+| | libevent 2.1.13 | libmicrohttpd 1.0.6 | libwebsockets 4.5.8 | libsoup 3.6.6 | H2O 2.3 rolling |
+|---|---|---|---|---|---|
+| Native lines | 96 | 84 | 98 | 116 | 163 |
+| Loop wakeup used | `eventfd` + `event` | `MHD_resume_connection` | `lws_cancel_service` | `g_main_context_wakeup` | `h2o_multithread_send_message` |
+| 1 Push from another thread | 1 ms | 1 ms | 1 ms | 1 ms | 1 ms |
+| 2 Idle disconnect seen | **0 ms** | not detected | **0 ms** | not detected | not detected |
+| 2b Seen by a heartbeat write | 1 ms | 204 ms | 0 ms | 102 ms | 203 ms |
+| 3 Drain bounding | output buffer length (sampled) | reader callback is pulled | `LWS_CALLBACK_HTTP_WRITEABLE` | `wrote-chunk` signal | generator `proceed` |
+| 4 Stop and restart x3, 200 held | ok | ok, after resuming all | ok | ok | ok, after closing idle conns |
+| Idle CPU, 200 streams | 0.0–0.3% | 0.0–0.3% | 0.0% | 0.7–1.0% | 0.0–0.3% |
+| Loads in the JIT directly | yes | header and call yes | header and call yes | header and call yes | **no**, static `.a` only |
+| Compiled adapter size | 258 KiB | 176 KiB | 192 KiB | 203 KiB | 1.4 MiB |
+| Runtime deps beyond libc | none | gnutls | libuv, openssl | glib, gio, libpsl, brotli, nghttp2 | openssl, zlib (static) |
+| HTTP/2 (upstream claims, not exercised here) | no | no | built in (`LWS_WITH_HTTP2` is set; needs TLS) | I believe client only | yes; HTTP/3 if built with it |
+| Licence | BSD-3 | LGPL-2.1+ | MIT | LGPL-2.1+ | MIT |
+
+Reading it:
+
+- **All five** can push from another thread at about 1 ms and idle at nearly zero CPU. Those two questions don't separate them, and the old polling loop was the outlier, not the library.
+- **Idle disconnect** is the differentiator. libevent and libwebsockets keep reading a streaming socket and report EOF at once. libmicrohttpd documents why it can't (a suspended connection isn't polled, so "MHD will not detect disconnects by the client"). libsoup and H2O showed the same behaviour; I didn't investigate their mechanism. For those three the app needs a heartbeat, which finds the loss at the next write (0.1–0.2 s with the 100 ms beat used here). Many deployments send one anyway to keep proxies from timing out, but it shouldn't be a requirement.
+- **Stop with held streams** works everywhere but is never free. libmicrohttpd calls it an API violation to stop with suspended connections, so every stream is closed and resumed first. H2O's `h2o_context_request_shutdown` leaves keep-alive connections idle, and `h2o_evloop_destroy` asserts on their timers until `h2o_context_close_idle_connections` has run after the final chunks flush. libsoup needs a few loop iterations to emit the terminators. libevent and libwebsockets needed the least shutdown code.
+- **Drain bounding** is built into the callback shapes of lws, MHD, soup and H2O: the transport asks for data when it can write. libevent is push-based, so the demo samples the output buffer. The harness doesn't test a slow reader; this row is read from the APIs.
+- **JIT loading**: libmicrohttpd, libwebsockets and libsoup headers parse and a call resolves in the JIT once linked against libraries built with jank's glibc. I did not build direct-JIT versions of the held spikes; they are compiled adapters so the comparison is like for like. The GObject macros (`G_CALLBACK`, `g_signal_connect`) would need small wrappers in the JIT. H2O can't load: `libh2o-evloop.a` has `R_X86_64_GOTPC32_TLSDESC` relocations that the JIT's linker rejects, and nixpkgs ships only static libraries. A header that needs openssl (lws, H2O) also needs its include path, and H2O needs `-DH2O_USE_LIBUV=0` to avoid `uv.h`.
+- **Process-wide state**: H2O writes with plain `write()`, so a client that leaves kills the process with SIGPIPE unless the adapter ignores it. That is a global that a library hosted in a REPL shouldn't set silently.
+
+**glibc trap.** The first attempt used a newer nixpkgs. Its gnutls (which libmicrohttpd links) needed `GLIBC_2.43` while jank's JIT runs on 2.42, so the load failed and surfaced only as `Symbols not found: [ MHD_get_version ]`, which looks like a header or flag problem. `LD_DEBUG=libs,files` showed the real error. libsoup failed the same way with the same symptom; I didn't confirm its cause. Take dependencies from the nixpkgs that built jank (`flake.lock`). The jank and AOT binaries have the same problem at run time; see `AGENTS.md`.
+
+### Which one for which use
+
+| Use | Pick | Why |
+|---|---|---|
+| This demo: SSE with a few thousand streams, REPL stop and rebind, minimal native glue | **libevent** | Only candidate that does everything above and loads in the JIT, so the transport stays in the `cpp/` DSL. Disconnects are free. No dependencies. |
+| A general Ring server for ordinary request/response work | libevent first, **libmicrohttpd** if you want a more conventional, long-established server | MHD was quick to wire up, and its reader callback is pulled when the socket can take data, so queued bytes are naturally bounded (read from the API; slow readers weren't tested). Streams need a heartbeat. LGPL is fine for dynamic linking. |
+| WebSockets and HTTP/2 or TLS in the same process | **libwebsockets** | Smallest candidate with both, and idle disconnects work. The cost is a callback state machine that is easier to get wrong (our first version stalled until we re-armed `lws_callback_on_writable` after the final chunk). |
+| An application already built on GLib (GTK, GNOME services) | **libsoup 3** | Drop into the existing `GMainContext`. Heaviest dependency tree and slightly higher idle CPU (0.7–1.0%; I didn't find the cause). |
+| Throughput and HTTP/2 or HTTP/3 with TLS handled in-process | **H2O** | Upstream positions it for throughput and HTTP/2 and HTTP/3 (not measured or exercised here). It needs a compiled adapter, a 1.4 MiB static link, and shutdown ordering that took the longest to get right. Wrong size for a demo. |
+
+None of them make cross-thread push, idle disconnect, drain bounding and stop *clearly simpler* than libevent does, so the demo stays on libevent. The nearest challenger is libwebsockets, which isn't simpler in code but would buy built-in TLS and HTTP/2.
+
+### Options I did not spike
+
+- **Mongoose.** Embedded server, a single `mongoose.c`/`mongoose.h` pair, event-driven; from its documentation, `mg_wakeup` is the cross-thread message path (not checked here). Licensed GPLv2 or commercial, which is a poor fit for a demo others should copy into closed code. It is not packaged: the nixpkgs `mongoose` attribute is an unrelated graph library, so it would have to be vendored. Worth a spike only if a single-file dependency matters more than the licence.
+- **facil.io.** Event-driven C server that, per its documentation, has HTTP, WebSockets, SSE and pub/sub built in (none of it checked here). Not packaged in nixpkgs (I looked for the attribute in the pinned revision and found none); it would need vendoring or a fetch. If its pub/sub works as documented it would match Datastar's broadcast pattern. Handlers would likely run on its own worker threads, which would need BDWGC registration like the demo's pool. Not tested.
+- **Fibers.** A cooperative scheduler lets handlers *look* blocking, which would let cpp-httplib's simple model scale to many idle SSE connections. As sections F and G below note, httplib's blocking socket calls are invisible to a scheduler, so this needs a transport that is already fiber-aware. That is a second, larger project, not a cheaper transport.
+- **A stable C ABI with pull-based workers.** Today the native loop calls jank callbacks, which forces registered workers, rooted callbacks (`GC_malloc_uncollectable`) and care with exceptions. Invert it: the transport lives in a shared object exposing a few C functions (`next_request(timeout)`, `respond(id, status, headers)`, `push(id, bytes)`, `close(id)`), and jank worker threads pull. Nothing then crosses the boundary as a callback, any transport above can sit behind the same ABI and be swapped without touching jank, and the JIT stops needing the transport's headers. The price is one extra queue hop per request, and designing the ABI. Not built; the `listener` interface in `held.hpp` is a start but still uses `std::function` and `std::string`.
+- **Reverse proxy.** Keep the loopback libevent server and put Caddy, nginx or HAProxy in front for TLS, HTTP/2 to browsers, slow-client and header-size protection, and compression. This removes the main practical reasons to prefer lws or H2O, and is what the README already suggests because browsers cap HTTP/1.1 at six connections per origin and SSE holds one per tab. It adds one process and one hop. Not benchmarked here.
+
 ## Original alternatives and design rationale
 
 The good news is that the current separation between `server.hpp`, `http.jank` and `datastar.jank` makes this relatively straightforward. **We can replace the HTTP server without changing the Datastar SDK or the application-facing API.**
