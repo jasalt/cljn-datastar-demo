@@ -1,5 +1,6 @@
 """Exercise the compiled ClojureNative binaries over real HTTP/1.1 connections."""
 import re
+import socket
 from contextlib import ExitStack, contextmanager
 from http.client import HTTPConnection
 from subprocess import Popen
@@ -123,12 +124,24 @@ with server('probe', 18081, probe_log) as port:
         sleep(.05)
     else:
         raise AssertionError('on-close did not run for parked streams')
+    # Unread pipelined input before FIN must not hide the disconnect.
+    with socket.create_connection(('127.0.0.1', port)) as raw:
+        raw.sendall(b'GET /park HTTP/1.1\r\nHost: x\r\n\r\n')
+        assert raw.recv(15) == b'HTTP/1.1 200 OK'
+        raw.sendall(b'GET /next HTTP/1.1\r\nHost: x\r\n\r\n')
+    for _ in range(40):
+        with request(port, '/closed') as res:
+            if res.read() == b'4':
+                break
+        sleep(.05)
+    else:
+        raise AssertionError('on-close did not run after pipelined input')
     # Keep the socket open without consuming chunks. on-close must run
     # before the client closes it, and other requests must still succeed.
     with request(port, '/slow') as slow:
         for _ in range(60):
             with request(port, '/closed') as res:
-                if res.read() == b'4':
+                if res.read() == b'5':
                     break
             sleep(.05)
         else:
