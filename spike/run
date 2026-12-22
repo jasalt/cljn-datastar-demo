@@ -10,7 +10,7 @@ native() { # name source pkg-config-packages...
   [[ $src == */levent.cpp || $src == */mhd.cpp || $src == */lws.cpp || $src == */soup.cpp || $src == */h2o.cpp ]] && hdr=spike/transport/held.hpp
   if [[ $src -nt $lib || $hdr -nt $lib ]]; then
     read -ra deps <<< "$(pkg-config --cflags --libs "$@")"
-    "${CXX:-c++}" -std=c++20 -shared -fPIC -pthread -DBUILD_LISTENER -I spike/transport "$src" \
+    "${CXX:-c++}" -std=c++20 -shared -fPIC -pthread -DBUILD_LISTENER -DH2O_USE_LIBUV=0 -I spike/transport "$src" \
       "${deps[@]}" -o "$lib"
   fi
 }
@@ -23,7 +23,7 @@ case $ns in
   mhd) native mhd mhd.cpp libmicrohttpd; args=(-L target -lmhd) ;;
   lws) native lws lws.cpp libwebsockets openssl; args=(-L target -llws) ;;
   soup) native soup soup.cpp libsoup-3.0; args=(-L target -lsoup) ;;
-  h2o) native h2o h2o.cpp libh2o-evloop openssl; args=(-L target -lh2o) ;;
+  h2o) native h2o h2o.cpp libh2o-evloop openssl zlib; args=(-L target -lh2o) ;;
   *) echo 'Usage: spike/run event|restinio|beast|levent|mhd|lws|soup|h2o [check|held]' >&2; exit 2 ;;
 esac
 cmd=(repl)
