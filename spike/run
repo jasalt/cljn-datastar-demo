@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # spike/run event|restinio|beast [check]       finite SSE, same Ring handler
-# spike/run levent [held]            held streams (see spike/held_check.py)
+# spike/run mhd|lws|soup|h2o [held]            held streams (see spike/held_check.py)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 mkdir -p target
 ns=${1:-}
 native() { # name source pkg-config-packages...
   local lib=target/lib$1.so src=spike/transport/$2 hdr=spike/transport/native.hpp; shift 2
-  [[ $src == */levent.cpp ]] && hdr=spike/transport/held.hpp
+  [[ $src == */levent.cpp || $src == */mhd.cpp || $src == */lws.cpp || $src == */soup.cpp || $src == */h2o.cpp ]] && hdr=spike/transport/held.hpp
   if [[ $src -nt $lib || $hdr -nt $lib ]]; then
     read -ra deps <<< "$(pkg-config --cflags --libs "$@")"
     "${CXX:-c++}" -std=c++20 -shared -fPIC -pthread -DBUILD_LISTENER -I spike/transport "$src" \
@@ -20,7 +20,11 @@ case $ns in
     native "$1" "$1.cpp" $([[ $1 == restinio ]] && echo fmt libllhttp)
     ns=native; args=(-L target -l"$1") ;;
   levent) native levent levent.cpp libevent; ns=held; args=(-L target -llevent) ;;
-  *) echo 'Usage: spike/run event|restinio|beast|levent [check|held]' >&2; exit 2 ;;
+  mhd) native mhd mhd.cpp libmicrohttpd; args=(-L target -lmhd) ;;
+  lws) native lws lws.cpp libwebsockets; args=(-L target -llws) ;;
+  soup) native soup soup.cpp libsoup-3.0; args=(-L target -lsoup) ;;
+  h2o) native h2o h2o.cpp libh2o-evloop openssl; args=(-L target -lh2o) ;;
+  *) echo 'Usage: spike/run event|restinio|beast|levent|mhd|lws|soup|h2o [check|held]' >&2; exit 2 ;;
 esac
 cmd=(repl)
 case ${2:-} in
