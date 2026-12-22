@@ -1,10 +1,22 @@
 """Linux acceptance check: python3 test/load.py (requires >2000 fds)."""
 import asyncio
+import os
 import re
 from pathlib import Path
 from time import monotonic
 
 N = 1000
+
+
+def cpu(pid):
+    """User plus system CPU seconds of the process."""
+    fields = Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()
+    return (int(fields[11]) + int(fields[12])) / os.sysconf('SC_CLK_TCK')
+
+
+def percentile(values, p):
+    values = sorted(values)
+    return values[min(len(values) - 1, int(len(values) * p))]
 
 
 def stats(pid):
@@ -42,6 +54,9 @@ async def exercise(pid):
         raise RuntimeError('startup timed out')
     threads, rss = stats(pid)
     print('baseline:', threads, 'threads,', rss, 'KiB')
+    before = cpu(pid)
+    await asyncio.sleep(2)
+    print('idle CPU without connections:', round((cpu(pid)-before)/2*100, 1), '%')
     for path in ('/', '/counter'):
         for _ in range(N // 50):
             clients.extend(await asyncio.gather(*(connect(path) for _ in range(50))))
@@ -63,6 +78,20 @@ async def exercise(pid):
     for n in range(1, 6):
         await asyncio.gather(*(count(r, n) for r, _ in clients[N:]))
     assert stats(pid)[0] == threads
+    before = cpu(pid)
+    await asyncio.sleep(2)
+    print('idle CPU with', 2*N, 'connections:', round((cpu(pid)-before)/2*100, 1), '%')
+    # One click, timed from sending the POST to each listener's update.
+    start = monotonic()
+
+    async def timed(reader):
+        await count(reader, 6)
+        return monotonic() - start
+    _, writer = await connect('/counter/inc', 'POST')
+    writer.close()
+    delays = await asyncio.gather(*(timed(r) for r, _ in clients[N:]))
+    print('broadcast to', N, 'listeners: p50', round(percentile(delays, .5)*1000, 1),
+          'ms, p99', round(percentile(delays, .99)*1000, 1), 'ms')
     return clients
 
 
