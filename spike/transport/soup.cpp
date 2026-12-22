@@ -1,5 +1,6 @@
 #include "held.hpp"
 #include <libsoup/soup.h>
+#include <deque>
 
 namespace probe {
 // A private GMainContext is iterated by the jank future, so every callback runs
@@ -8,6 +9,15 @@ namespace probe {
 struct soup_listener : listener {
   GMainContext *context = g_main_context_new();
   SoupServer *server = nullptr;
+  // Per message: the stream, and the sizes of chunks appended but not yet written,
+  // which push() counts against the stream's budget.
+  struct ctx { soup_listener *self; Stream s; std::deque<size_t> chunks; };
+  static void append(ctx &c, SoupMessageBody *body, std::string const &bytes) {
+    soup_message_body_append(body, SOUP_MEMORY_COPY, bytes.data(), bytes.size());
+    c.chunks.push_back(bytes.size());
+    std::lock_guard lock(c.s->m);
+    c.s->held += bytes.size();
+  }
 
   // Loop thread: move queued bytes into the message body and resume writing.
   void drain(Stream const &s) {
@@ -15,8 +25,7 @@ struct soup_listener : listener {
     if (!msg) return;
     auto *body = soup_server_message_get_response_body(msg);
     auto bytes = s->take();
-    if (!bytes.empty())
-      soup_message_body_append(body, SOUP_MEMORY_COPY, bytes.data(), bytes.size());
+    if (!bytes.empty()) append(*static_cast<ctx *>(s->aux), body, bytes);
     if (s->finished()) soup_message_body_complete(body);
     if (std::exchange(s->parked, false)) soup_server_message_unpause(msg);
   }
@@ -26,18 +35,25 @@ struct soup_listener : listener {
     if (!msg) return;
     s->conn = nullptr;
     g_signal_handlers_disconnect_by_data(msg, s->aux);
-    delete static_cast<std::pair<soup_listener *, Stream> *>(std::exchange(s->aux, nullptr));
+    delete static_cast<ctx *>(std::exchange(s->aux, nullptr));
     g_object_unref(msg);
     ended(s);
   }
   static void wrote_chunk(SoupServerMessage *, gpointer data) {
-    auto &[self, s] = *static_cast<std::pair<soup_listener *, Stream> *>(data);
+    auto &c = *static_cast<ctx *>(data);
+    auto &[self, s, chunks] = c;
+    if (!chunks.empty()) {
+      std::lock_guard lock(s->m);
+      s->held -= chunks.front();
+      chunks.pop_front();
+    }
     if (s->queued_bytes() || s->finished()) { self->drain(s); return; }
     s->parked = true;
     soup_server_message_pause(static_cast<SoupServerMessage *>(s->conn));
   }
   static void gone(SoupServerMessage *, gpointer data) {
-    auto [self, s] = *static_cast<std::pair<soup_listener *, Stream> *>(data);
+    auto *self = static_cast<ctx *>(data)->self;
+    auto s = static_cast<ctx *>(data)->s;
     self->finish(s);
   }
   static void handle_request(SoupServer *, SoupServerMessage *msg, const char *path,
@@ -51,16 +67,16 @@ struct soup_listener : listener {
                                 "Content-Type", "text/event-stream");
     soup_message_headers_set_encoding(soup_server_message_get_response_headers(msg),
                                       SOUP_ENCODING_CHUNKED);
-    auto *ctx = new std::pair<soup_listener *, Stream>(&self, s);
-    s->aux = ctx;
-    g_signal_connect(msg, "wrote-chunk", G_CALLBACK(wrote_chunk), ctx);
-    g_signal_connect(msg, "finished", G_CALLBACK(gone), ctx);
-    g_signal_connect(msg, "disconnected", G_CALLBACK(gone), ctx);
+    auto *c = new ctx{&self, s, {}};
+    s->aux = c;
+    g_signal_connect(msg, "wrote-chunk", G_CALLBACK(wrote_chunk), c);
+    g_signal_connect(msg, "finished", G_CALLBACK(gone), c);
+    g_signal_connect(msg, "disconnected", G_CALLBACK(gone), c);
     auto *body = soup_server_message_get_response_body(msg);
     soup_message_body_set_accumulate(body, FALSE);
     auto bytes = s->take();
     if (bytes.empty()) bytes = ":\n\n"; // chunked streams need a first chunk to start
-    soup_message_body_append(body, SOUP_MEMORY_COPY, bytes.data(), bytes.size());
+    append(*c, body, bytes);
     if (s->finished()) soup_message_body_complete(body);
   }
   explicit soup_listener(int port) {

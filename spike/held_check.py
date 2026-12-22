@@ -41,8 +41,12 @@ def wait_for(pred, seconds=3):
     return 'not detected'
 
 
-def raw_get(path):
-    s = socket.create_connection(('127.0.0.1', PORT), timeout=5)
+def raw_get(path, rcvbuf=None):
+    s = socket.socket()
+    if rcvbuf:  # must precede connect to limit the advertised window
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, rcvbuf)
+    s.settimeout(5)
+    s.connect(('127.0.0.1', PORT))
     s.sendall(f'GET {path} HTTP/1.1\r\nHost: x\r\n\r\n'.encode())
     return s
 
@@ -106,6 +110,17 @@ with Popen(['spike/run', name, 'held'], stdin=PIPE, stdout=PIPE, text=True) as p
         read_until(s, b':\n\n')
         s.close()
         results['disconnect seen by next write (s)'] = wait_for(lambda: ended() > before)
+
+        # 2c. A client that never reads: does the stream's queue stay bounded?
+        s = raw_get('/flood', rcvbuf=4096)
+        def accepted():
+            c, r, b = req('/flooded')
+            c.close()
+            return int(b)
+        wait_for(lambda: accepted() >= 0, 10)
+        n = accepted()
+        results['non-reader accepted (MiB)'] = 'unbounded (64+)' if n >= 64 << 20 else round(n / 1048576, 1)
+        s.close()
 
         # 3. Idle CPU with 200 held streams open.
         socks = []

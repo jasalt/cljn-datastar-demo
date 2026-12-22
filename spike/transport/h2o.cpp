@@ -32,6 +32,7 @@ struct h2o_server : listener {
   void send(generator *g, std::string bytes, bool final) {
     g->inflight = std::move(bytes);
     g->waiting = false;
+    { std::lock_guard lock(g->s->m); g->s->held = g->inflight.size(); } // until proceed
     h2o_iovec_t buf = h2o_iovec_init(g->inflight.data(), g->inflight.size());
     auto state = final ? H2O_SEND_STATE_FINAL : H2O_SEND_STATE_IN_PROGRESS;
     auto s = g->s;
@@ -53,6 +54,7 @@ struct h2o_server : listener {
   static void proceed(h2o_generator_t *self, h2o_req_t *) {
     auto *g = static_cast<generator *>(self);
     g->waiting = true;
+    { std::lock_guard lock(g->s->m); g->s->held = 0; }
     g->self->drain(g->s);
   }
   static void stop(h2o_generator_t *self, h2o_req_t *) {

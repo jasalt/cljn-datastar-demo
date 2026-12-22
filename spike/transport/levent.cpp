@@ -45,17 +45,27 @@ struct event_server : listener {
     if (!bytes.empty()) {
       auto *out = evbuffer_new();
       evbuffer_add(out, bytes.data(), bytes.size());
-      evhttp_send_reply_chunk(req, out);
+      evhttp_send_reply_chunk_with_cb(req, out, flushed, s.get());
       evbuffer_free(out);
     }
+    // push() counts what libevent still holds against the stream's budget.
+    auto *c = evhttp_request_get_connection(req);
+    auto held = evbuffer_get_length(bufferevent_get_output(evhttp_connection_get_bufferevent(c)));
+    { std::lock_guard lock(s->m); s->held = held; }
     if (s->finished()) {
-      auto *c = evhttp_request_get_connection(req);
       evhttp_connection_set_closecb(c, nullptr, nullptr);
       conns.erase(c);
       s->conn = nullptr;
       evhttp_send_reply_end(req);
       ended(s);
     }
+  }
+  // libevent drained the connection's output buffer. The pointer stays valid:
+  // send_reply_end replaces this callback, and a close frees the connection.
+  static void flushed(evhttp_connection *, void *arg) {
+    auto *s = static_cast<stream *>(arg);
+    std::lock_guard lock(s->m);
+    s->held = 0;
   }
   static void woken(evutil_socket_t, short, void *arg) {
     auto &self = *static_cast<event_server *>(arg);

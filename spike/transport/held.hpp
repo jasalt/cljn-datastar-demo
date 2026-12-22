@@ -20,7 +20,9 @@ struct stream : std::enable_shared_from_this<stream> {
   int64_t id = 0;
   std::mutex m;
   std::string pending;
-  size_t held = 0;               // handed to the transport, not yet written
+  size_t held = 0;               // handed to the transport, not yet written. Push-style
+                                 // adapters (levent, soup, h2o) maintain it; MHD and lws
+                                 // pull at most one block per writable socket, so it stays 0.
   bool closing = false, overflow = false, ended = false;
   bool queued = false;           // guarded by listener::m
   bool held_open = false;        // the handler asked to keep it open

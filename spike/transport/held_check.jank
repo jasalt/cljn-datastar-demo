@@ -1,9 +1,14 @@
 (ns transport.held-check)
 
+(def flooded (atom -1))
+
 ;; /events   finite body
 ;; /late     held; a future pushes 20 timestamped events from another thread, then closes
 ;; /idle     held; nothing is ever sent, so only a disconnect or stop ends it
 ;; /beat    held; a future writes a comment every 100 ms for 5 s
+;; /flood    held; a future pushes 64 KiB blocks, 1 ms apart, to a client that never reads,
+;;           until push refuses or 64 MiB were accepted
+;; /flooded  bytes the last /flood got accepted (-1 while it runs)
 ;; /ended    how many streams the transport has finished with
 (defn handler [{:keys [uri closed]}]
   (case uri
@@ -23,6 +28,18 @@
                                   (when (and (< n 50) (send ":\n\n"))
                                     (recur (inc n))))
                                 (close)))}
+    "/flood" {:status 200 :body [":\n\n"]
+              :on-open (fn [send close]
+                         (reset! flooded -1)
+                         (future (let [block (apply str (repeat 65536 "x"))]
+                                   (loop [n 0]
+                                     ;; Pace so the loop drains between blocks: only the
+                                     ;; transport-held count can then stop the producer.
+                                     (if (and (< n (* 64 1048576)) (send block))
+                                       (do (cpp/jank.runtime.sleep 1) (recur (+ n 65536)))
+                                       (reset! flooded n))))
+                                 (close)))}
+    "/flooded" {:status 200 :body [(str @flooded)]}
     "/ended" {:status 200 :body [(str closed)]}
     {:status 404 :body ["missing"]}))
 
