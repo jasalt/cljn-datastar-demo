@@ -1,0 +1,29 @@
+(ns transport.held-check)
+
+;; /events   finite body
+;; /late     held; a future pushes after 200 ms from another thread, then closes
+;; /idle     held; nothing is ever sent, so only a disconnect or stop ends it
+;; /ended    how many streams the transport has finished with
+(defn handler [{:keys [uri closed]}]
+  (case uri
+    "/events" {:status 200 :body ["data: first\n\n" "data: second\n\n"]}
+    "/late" {:status 200 :body ["data: now\n\n"]
+             :on-open (fn [send close]
+                        (future (cpp/jank.runtime.sleep 200)
+                                (send "data: later\n\n")
+                                (close)))}
+    "/idle" {:status 200 :body [":\n\n"] :on-open (fn [_ _] nil)}
+    "/ended" {:status 200 :body [(str closed)]}
+    {:status 404 :body ["missing"]}))
+
+(defn- phase [label]
+  (println label)
+  (cpp/fflush cpp/nullptr)
+  (cpp/getchar))
+
+(defn check
+  "Start and stop three times in one process; leave /idle streams open at stop."
+  [run-server]
+  (dotimes [i 3]
+    (let [stop (run-server #'handler {:port 18091})]
+      (try (phase (str "ready " i)) (finally (stop))))))

@@ -1,0 +1,31 @@
+(ns transport.held
+  (:require [transport.loop :as server])
+  (:include "transport/held.hpp"))
+
+;; The handler returns {:status :body :on-open}. A response with :on-open stays
+;; open; (on-open send close) must return quickly, so start a future to produce.
+(defn- respond [handler boxed]
+  (fn [uri reply]
+    (let [out (cpp/unbox (:* probe.reply) reply)
+          listener (cpp/unbox (:* probe.listener) boxed)
+          {:keys [status body on-open]}
+          (handler {:request-method :get :uri uri :closed (cpp/probe.closed_of out)})]
+      (cpp/probe.status out status)
+      (doseq [chunk body] (cpp/probe.append out chunk))
+      (when on-open
+        (cpp/probe.hold out)
+        (let [id (cpp/probe.stream_id out)]
+          (on-open (fn [bytes] (cpp/probe.push_to listener id bytes))
+                   (fn [] (cpp/probe.close_stream listener id))))))))
+
+(defn- serve [port handler ready running]
+  (let [listener (cpp/probe.listen port)]
+    (when (cpp/!= listener cpp/nullptr)
+      (try
+        (deliver ready true)
+        (let [respond! (respond handler (cpp/probe.box listener))]
+          (while @running (cpp/probe.tick listener respond!)))
+        (finally (cpp/probe.destroy listener))))))
+
+(defn run-server [handler opts]
+  (server/run-server serve handler opts))
