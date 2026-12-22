@@ -42,6 +42,9 @@
     "/park" {:status 200 :headers {"Content-Type" "text/event-stream"}
              :body (http/stream {:on-open (fn [sse] (sse "data: parked\n\n"))
                                  :on-close (fn [_] (swap! closed inc))})}
+;; A stream callback that never returns must not hold shutdown forever.
+    "/stuck" {:status 200 :headers {"Content-Type" "text/event-stream"}
+              :body (http/stream {:on-open (fn [sse] (sse "data: stuck\n\n") (cpp/jank.runtime.sleep 60000))})}
     "/ring" {:headers {"Set-Cookie" ["a=1" "b=2"] "Content-Type" "text/plain"}
              :body (list "seq " "body")}
     ;; SDK-style options; on-exception reports failures from on-open and after!.

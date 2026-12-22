@@ -3,7 +3,7 @@ import re
 import socket
 from contextlib import ExitStack, contextmanager
 from http.client import HTTPConnection
-from subprocess import Popen
+from subprocess import PIPE, Popen
 from tempfile import TemporaryFile
 from time import monotonic, sleep
 from urllib.parse import urlencode
@@ -169,6 +169,24 @@ with Popen(['target/probe']) as proc:
     res = conn.getresponse()
     assert res.status == 200 and res.read() == b'finished'
     assert proc.wait(timeout=8) == 0
+    conn.close()
+
+# SIGTERM still exits after the grace period when a stream callback never returns.
+with Popen(['target/probe'], stderr=PIPE) as proc:
+    for _ in range(100):
+        try:
+            conn = HTTPConnection('127.0.0.1', 18081, timeout=4)
+            conn.request('GET', '/stuck')
+            res = conn.getresponse()
+            break
+        except ConnectionRefusedError:
+            sleep(.05)
+    assert res.readline() == b'data: stuck\n'
+    start = monotonic()
+    proc.terminate()
+    assert proc.wait(timeout=12) == 0
+    assert 4 < monotonic() - start < 8, monotonic() - start
+    assert b'workers were detached' in proc.stderr.read()
     conn.close()
 
 

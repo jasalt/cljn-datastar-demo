@@ -29,7 +29,7 @@ constexpr size_t max_pending = 1 << 20;     // queued + transport-buffered bytes
 constexpr size_t max_queued = 1024;         // worker jobs and unadmitted requests before 503
 constexpr auto turn = std::chrono::milliseconds(10);  // loop turn while shutting down
 constexpr auto check = std::chrono::milliseconds(50); // how often the loop asks (running)
-constexpr auto grace = std::chrono::seconds(5);       // shutdown wait for running handlers
+constexpr auto grace = std::chrono::seconds(5);       // shutdown wait for running handlers and callbacks
 
 // Native queues aren't scanned by BDWGC. Keep callbacks rooted until the last job finishes.
 inline Root root(object_ref value) {
@@ -37,11 +37,15 @@ inline Root root(object_ref value) {
   return Root(p, [](object_ref *v) { v->~object_ref(); GC_free(v); });
 }
 
+// Shared with its workers, so a worker stuck in application code can be
+// detached at shutdown and still find the pool when it returns. Jobs capture
+// exchanges, never the server.
 struct pool {
   std::mutex m;
-  std::condition_variable cv;
+  std::condition_variable cv, idle;
   std::deque<std::function<void()>> jobs;
-  std::vector<std::jthread> workers;
+  std::vector<std::thread> workers;
+  int running = 0;
   bool stopping = false;
   void work() {
     GC_stack_base base{};
@@ -61,6 +65,9 @@ struct pool {
       job();
     }
     if (registered) GC_unregister_my_thread();
+    std::lock_guard lock(m);
+    --running;
+    idle.notify_all();
   }
   bool full() {
     std::lock_guard lock(m);
@@ -71,13 +78,24 @@ struct pool {
     jobs.push_back(std::move(job));
     cv.notify_one();
   }
-  // Run queued jobs, then join.
-  void join() {
-    { std::lock_guard lock(m); stopping = true; }
-    cv.notify_all();
-    workers.clear();
+  static std::shared_ptr<pool> start(int threads) {
+    auto p = std::make_shared<pool>();
+    p->running = threads;
+    for (int i=0; i<threads; ++i) p->workers.emplace_back([p]{ p->work(); });
+    return p;
   }
-  ~pool() { join(); }
+  // Run queued jobs, then join; detach workers still busy at the deadline.
+  // Returns false if any were detached.
+  bool join(std::chrono::steady_clock::time_point until) {
+    std::unique_lock lock(m);
+    stopping = true;
+    cv.notify_all();
+    bool done = idle.wait_until(lock, until, [&]{ return running == 0; });
+    lock.unlock();
+    for (auto &w : workers) done ? w.join() : w.detach();
+    workers.clear();
+    return done;
+  }
 };
 
 inline object_ref pairs(Fields const &items) {
@@ -272,19 +290,23 @@ inline bool close(int64_t id) {
 
 struct server {
   Root handler;
-  pool tasks;
+  std::shared_ptr<pool> tasks;
   int limit, active = 0;
   std::shared_ptr<wakeup> wake = std::make_shared<wakeup>();
   std::unordered_map<exchange *,State> requests;
-  server(object_ref f, int threads, int cap) : handler(root(f)), limit(cap) {
-    for (int i=0; i<threads; ++i) tasks.workers.emplace_back([this]{ tasks.work(); });
-  }
+  server(object_ref f, int threads, int cap) : handler(root(f)), tasks(pool::start(threads)), limit(cap) {}
   // Late on-close jobs still notify; drop those entries so they don't cycle.
-  ~server() { tasks.join(); wake->take(); }
+  // A callback still running after the grace period keeps its worker; let it go.
+  ~server() {
+    // Queued on-close jobs get at least a second after the grace period.
+    if (!tasks->join(std::max(deadline, std::chrono::steady_clock::now() + std::chrono::seconds(1))))
+      std::cerr << "[demo.http] stopped with callbacks still running; their workers were detached" << std::endl;
+    wake->take();
+  }
   static void accept(evhttp_request *r, void *ctx) {
     auto &self = *static_cast<server *>(ctx);
     // Shed new requests, never cleanup jobs for streams already admitted.
-    if (self.tasks.full() || self.requests.size() >= size_t(self.limit)+max_queued) {
+    if (self.tasks->full() || self.requests.size() >= size_t(self.limit)+max_queued) {
       evhttp_send_error(r,503,nullptr); return;
     }
     auto s = std::make_shared<exchange>(r);
@@ -300,7 +322,7 @@ struct server {
       s->req = nullptr;
       s->notify();
     }, s.get());
-    self.tasks.submit([s,f=self.handler]{ s->dispatch(f); });
+    self.tasks->submit([s,f=self.handler]{ s->dispatch(f); });
   }
   // Rearm a stream's alarm for its pending continuation.
   static void alarm(evutil_socket_t, short, void *arg) { static_cast<exchange *>(arg)->notify(); }
@@ -338,7 +360,7 @@ struct server {
       { std::lock_guard lock(registry); streams[s->id = ++next_id] = s; }
       ++active;
       s->busy = true;
-      tasks.submit([s]{ s->run(true); });
+      tasks->submit([s]{ s->run(true); });
       return false;
     }
     std::unique_lock lock(s->m);
@@ -365,7 +387,7 @@ struct server {
       if (std::chrono::steady_clock::now() < s->due) schedule(s,base);
       else {
         s->busy = true;
-        tasks.submit([s,f=std::move(s->timer)] {
+        tasks->submit([s,f=std::move(s->timer)] {
           try { f->call(); }
           catch (...) {
             s->log("timer");
@@ -377,11 +399,12 @@ struct server {
         });
       }
     }
-    if (!s->closed || s->busy) return false;
+    // A callback that outlives the grace period would hold stop forever: abandon it.
+    if (!s->closed || (s->busy && !(stop && std::chrono::steady_clock::now() >= deadline))) return false;
     lock.unlock();
     { std::lock_guard guard(registry); streams.erase(s->id); }
     --active;
-    tasks.submit([s]{ s->run(false); });
+    tasks->submit([s]{ s->run(false); });
     return true;
   }
   void finish(State const &s) {
