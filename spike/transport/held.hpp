@@ -9,6 +9,7 @@
 #include <unordered_map>
 #include <utility>
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <vector>
 
@@ -159,5 +160,10 @@ inline int64_t stream_id(reply *r) { return r->id; }
 inline int closed_of(reply *r) { return r->closed; }
 inline bool push_to(listener *l, int64_t id, std::string bytes) { return l->push(id, std::move(bytes)); }
 inline bool close_stream(listener *l, int64_t id) { return l->close(id); }
+// steady_clock is CLOCK_MONOTONIC here, the clock Python's time.monotonic reads.
+inline int64_t now_us() {
+  return std::chrono::duration_cast<std::chrono::microseconds>(
+    std::chrono::steady_clock::now().time_since_epoch()).count();
+}
 #endif
 }

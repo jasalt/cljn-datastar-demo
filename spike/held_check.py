@@ -2,6 +2,7 @@
 stop with held streams, restart in one JIT process, idle CPU. Run from the root:
 python3 spike/held_check.py mhd"""
 import os
+import re
 import socket
 import sys
 import time
@@ -75,11 +76,21 @@ with Popen(['spike/run', name, 'held'], stdin=PIPE, stdout=PIPE, text=True) as p
         c.close()
 
         # 1. A thread other than the loop pushes into a held stream.
+        # Each event carries the pusher's CLOCK_MONOTONIC time; compare on arrival.
         s = raw_get('/late')
-        t0 = time.monotonic()
-        data = read_until(s, b'later')
-        results['push latency (ms)'] = round((time.monotonic() - t0 - .2) * 1000)
-        assert b'data: now' in data and b'data: later' in data, data
+        s.settimeout(5)
+        data, delays = b'', []
+        while b'later' not in data:
+            chunk = s.recv(4096)
+            if not chunk:
+                break
+            now = time.monotonic() * 1e6
+            data += chunk
+            stamps = re.findall(rb'data: at (\d+)\n\n', data)  # complete events only
+            delays += [(now - int(t)) / 1000 for t in stamps[len(delays):]]
+        assert b'data: now' in data and b'data: later' in data and len(delays) == 20, data
+        delays.sort()
+        results['push p50/max (ms)'] = f'{delays[10]:.2f}/{delays[-1]:.2f}'
         s.close()
 
         # 2. A client leaves a held stream that never writes.
