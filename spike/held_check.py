@@ -100,8 +100,8 @@ with Popen(['spike/run', name, 'held'], stdin=PIPE, stdout=PIPE, text=True) as p
         socks = []
         for _ in range(200):
             x = raw_get('/idle')
-            read_until(x, b':\n\n')
-            socks.append(x)
+            head = read_until(x, b':\n\n')
+            socks.append((x, b'chunked' in head.lower()))
         time.sleep(.5)
         c0, t0 = cpu(proc.pid), time.monotonic()
         time.sleep(3)
@@ -109,13 +109,25 @@ with Popen(['spike/run', name, 'held'], stdin=PIPE, stdout=PIPE, text=True) as p
 
         # 4. Stop while those streams are still held, then start again.
         next_phase('ready 1')
-        for x in socks:
-            x.settimeout(3)
+        # Each held stream must be released promptly. Ending the body (the chunked
+        # terminator, or EOF for a close-delimited body) is a clean stop; a reset
+        # or a chunked body cut short is abrupt; still open is a failure.
+        clean = reset = 0
+        deadline = time.monotonic() + 3
+        for x, chunked in socks:
+            data = b''
+            x.settimeout(max(deadline - time.monotonic(), .01))
             try:
-                x.recv(4096)  # EOF or reset: the server let go
+                while chunk := x.recv(4096):
+                    data += chunk
+            except TimeoutError:
+                raise AssertionError('a held stream stayed open after stop')
             except OSError:
-                pass
+                reset += 1
+            else:
+                clean += data.endswith(b'0\r\n\r\n') or not chunked
             x.close()
+        results['stop, 200 held'] = f'{clean} ended, {reset} reset, {200 - clean - reset} cut'
         c, r, b = req('/events')
         assert b == b'data: first\n\ndata: second\n\n'
         c.close()
