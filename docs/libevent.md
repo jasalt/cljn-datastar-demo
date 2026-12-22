@@ -13,11 +13,21 @@ All three [runnable spikes](../spike/README.md) passed live handler redefinition
 
 ## Implementation and evidence
 
-See [run and test instructions](../README.md). These are local Linux x86-64 observations, not throughput or latency guarantees. The default pool has four application workers. A single libevent loop owns sockets; it checks per-stream queues and monotonic deadlines in roughly 10 ms turns and checks for idle disconnects every tenth turn. This trades an O(open streams) scan for simple cross-thread ownership. The loop never calls a Ring handler directly. `http/after!` allows one pending continuation per stream. Arbitrarily blocking application callbacks can still exhaust workers or delay stop.
+See [run and test instructions](../README.md). These are local Linux x86-64 observations, not throughput or latency guarantees. The default pool has four application workers. A single libevent loop owns sockets. Workers never touch libevent: a send, close, finished handler or callback queues its exchange and writes an eventfd, and the loop advances only queued exchanges. `http/after!` arms a per-stream libevent timer. libevent's close callback reports clients that leave, including idle streams. The loop runs `event_base_dispatch` in 50 ms slices only to check whether it should stop. The pending-byte budget samples libevent's output buffer when the stream is advanced and when that buffer drains, so a partially draining reader can be cut off slightly early. An earlier version scanned every exchange in 10 ms turns and peeked sockets for EOF; it used about 7% CPU with 2,000 idle connections where this one uses none (see below). The loop never calls a Ring handler directly. `http/after!` allows one pending continuation per stream. Arbitrarily blocking application callbacks can still exhaust workers or delay stop.
 
 - `test/run` passed the event, greeting, HTTP and official cross-SDK suites. The slow-reader probe sends 256 KiB blocks over multiple turns without consuming them. Its close callback must run before the client closes. The 1 MiB budget counts pending bytes and the sampled libevent output buffer, not kernel buffers or total process memory.
 - `test/repl.py` passed with 12 concurrent timed greetings, live Var redefinition, stop and same-port restart. `run-server` now returns a stop function by default; CLI callers set `:join? true`. A response is passed explicitly to the adapter rather than stored in a JIT thread-local.
 - `test/load.py` held 1,000 HTTP keep-alives **and** 1,000 SSE streams, delivered all five simultaneous counter updates in order to every listener and exited on SIGTERM in 134.4 ms with the clients connected. Serializing the increment plus enqueue fixed an observed out-of-order update. Thread count stayed at 12 including runtime threads.
+- Polling versus event-driven loop, same machine, 2026-12-22, three `test/load.py` runs each (`-O0`):
+
+  | Measure | 10 ms polling | Event-driven |
+  |---|---:|---:|
+  | Idle CPU, 1,000 keep-alives + 1,000 streams | 7.0–7.5% | 0.0% |
+  | Ordinary GET with those open | 8.5–10.7 ms | 0.9–1.3 ms |
+  | One click to 1,000 listeners, p50 / p99 | 56–65 / 58–66 ms | 41–46 / 42–48 ms |
+  | SIGTERM with clients open | 115–127 ms | 163–203 ms |
+
+  The broadcast now spends its time in the click handler and the client, not in waiting for a turn. Shutdown is slower because `(running)` is checked every 50 ms instead of every 10 ms.
 - A two-tab Chromium check showed the complete greeting and shared clicks from 0 to 3, including another click after closing one tab. No page errors.
 
 | Load stage | Process RSS | Increment per new connection | Ordinary GET |

@@ -6,7 +6,8 @@
 #include <event2/buffer.h>
 #include <event2/bufferevent.h>
 #include <gc/gc.h>
-#include <sys/socket.h>
+#include <sys/eventfd.h>
+#include <unistd.h>
 #include <atomic>
 #include <csignal>
 #include <condition_variable>
@@ -26,7 +27,8 @@ constexpr size_t max_body = 1 << 20;        // request body bytes
 constexpr size_t max_headers = 64 << 10;    // request header bytes
 constexpr size_t max_pending = 1 << 20;     // queued + transport-buffered bytes per stream
 constexpr size_t max_queued = 1024;         // worker jobs and unadmitted requests before 503
-constexpr auto turn = std::chrono::milliseconds(10);  // loop turn; peek every 10th
+constexpr auto turn = std::chrono::milliseconds(10);  // loop turn while shutting down
+constexpr auto check = std::chrono::milliseconds(50); // how often the loop asks (running)
 constexpr auto grace = std::chrono::seconds(5);       // shutdown wait for running handlers
 
 // Native queues aren't scanned by BDWGC. Keep callbacks rooted until the last job finishes.
@@ -69,11 +71,13 @@ struct pool {
     jobs.push_back(std::move(job));
     cv.notify_one();
   }
-  ~pool() {
+  // Run queued jobs, then join.
+  void join() {
     { std::lock_guard lock(m); stopping = true; }
     cv.notify_all();
     workers.clear();
   }
+  ~pool() { join(); }
 };
 
 inline object_ref pairs(Fields const &items) {
@@ -110,8 +114,29 @@ inline void status(reply *r, int n) { r->code = n; }
 inline void header(reply *r, std::string k, std::string v) { r->headers.emplace_back(k,v); }
 inline void body(reply *r, std::string text) { r->body = std::move(text); }
 
+// Workers never touch libevent. They queue an exchange and write an eventfd;
+// the loop then advances only the exchanges that changed.
+struct exchange;
+struct wakeup {
+  int fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+  std::mutex m;
+  std::vector<std::shared_ptr<exchange>> ready;
+  ~wakeup() { ::close(fd); }
+  void push(std::shared_ptr<exchange> s) {
+    { std::lock_guard lock(m); ready.push_back(std::move(s)); }
+    uint64_t one = 1;
+    (void)!::write(fd, &one, sizeof one);
+  }
+  std::vector<std::shared_ptr<exchange>> take() {
+    uint64_t n;
+    (void)!::read(fd, &n, sizeof n);
+    std::lock_guard lock(m);
+    return std::exchange(ready, {});
+  }
+};
+
 // Only the loop touches req. Handlers receive a copy of the input, never a socket.
-struct exchange {
+struct exchange : std::enable_shared_from_this<exchange> {
   evhttp_request *req;
   std::string method, path, version, remote, query, input;
   Fields headers;
@@ -125,6 +150,9 @@ struct exchange {
   Root timer;
   std::chrono::steady_clock::time_point due;
   bool closed = false, overflow = false;
+  std::shared_ptr<wakeup> wake;
+  std::atomic<bool> queued{false};
+  event *alarm = nullptr; // loop-owned timer for `after`
 
   explicit exchange(evhttp_request *r) : req(r) {
     switch (r->type) {
@@ -154,6 +182,10 @@ struct exchange {
     input.resize(evbuffer_get_length(r->input_buffer));
     evbuffer_remove(r->input_buffer,input.data(),input.size());
   }
+  // Ask the loop to advance this exchange; at most one queue entry at a time.
+  void notify() {
+    if (wake && !queued.exchange(true)) wake->push(shared_from_this());
+  }
   void log(char const *phase) {
     std::string what = "unknown error";
     try { throw; }
@@ -180,6 +212,7 @@ struct exchange {
     std::string{}.swap(query);
     Fields{}.swap(headers);
     ready = true;
+    notify();
   }
   void run(bool open) {
     try { result.producer->call(make_box(id),make_box(open)); }
@@ -188,6 +221,7 @@ struct exchange {
       std::lock_guard lock(m); closed = true;
     }
     busy = false;
+    notify();
   }
 };
 using State = std::shared_ptr<exchange>;
@@ -202,51 +236,51 @@ inline State find_stream(int64_t id) {
 inline bool send(int64_t id, std::string bytes) {
   auto s = find_stream(id);
   if (!s) return false;
-  std::lock_guard lock(s->m);
-  if (s->closed) return false;
-  if (s->pending.size() + s->buffered + bytes.size() > max_pending) {
-    s->closed = s->overflow = true;
-    return false;
+  bool ok;
+  {
+    std::lock_guard lock(s->m);
+    if (s->closed) return false;
+    ok = s->pending.size() + s->buffered + bytes.size() <= max_pending;
+    if (ok) s->pending += bytes;
+    else s->closed = s->overflow = true;
   }
-  s->pending += bytes;
-  return true;
+  s->notify();
+  return ok;
 }
 // A single stream-local continuation: no sleeping worker and no timer that
 // outlives its stream. The loop submits it only after the previous job exits.
 inline bool after(int64_t id, int ms, object_ref f) {
   auto s = find_stream(id);
   if (!s) return false;
-  std::lock_guard lock(s->m);
-  if (s->closed || s->timer) return false;
-  s->due = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
-  s->timer = root(f);
+  {
+    std::lock_guard lock(s->m);
+    if (s->closed || s->timer) return false;
+    s->due = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+    s->timer = root(f);
+  }
+  s->notify();
   return true;
 }
 inline bool close(int64_t id) {
   auto s = find_stream(id);
   if (!s) return false;
-  std::lock_guard lock(s->m);
-  return !std::exchange(s->closed,true);
+  bool was_open;
+  { std::lock_guard lock(s->m); was_open = !std::exchange(s->closed,true); }
+  s->notify();
+  return was_open;
 }
 
-// libevent disables reads while a response is in progress. Peek without
-// consuming pipelined input so even a completely idle SSE notices FIN.
-// Limitation: if unread pipelined bytes precede the FIN, peek sees data and the
-// close is only detected when a write fails (libevent's write timeout).
-inline bool disconnected(evhttp_request *r) {
-  char c;
-  int fd = bufferevent_getfd(evhttp_connection_get_bufferevent(r->evcon));
-  auto n = recv(fd,&c,1,MSG_PEEK|MSG_DONTWAIT);
-  return n == 0 || (n < 0 && errno != EAGAIN && errno != EINTR);
-}
 struct server {
   Root handler;
   pool tasks;
   int limit, active = 0;
-  std::vector<State> requests;
+  std::shared_ptr<wakeup> wake = std::make_shared<wakeup>();
+  std::unordered_map<exchange *,State> requests;
   server(object_ref f, int threads, int cap) : handler(root(f)), limit(cap) {
     for (int i=0; i<threads; ++i) tasks.workers.emplace_back([this]{ tasks.work(); });
   }
+  // Late on-close jobs still notify; drop those entries so they don't cycle.
+  ~server() { tasks.join(); wake->take(); }
   static void accept(evhttp_request *r, void *ctx) {
     auto &self = *static_cast<server *>(ctx);
     // Shed new requests, never cleanup jobs for streams already admitted.
@@ -254,17 +288,32 @@ struct server {
       evhttp_send_error(r,503,nullptr); return;
     }
     auto s = std::make_shared<exchange>(r);
-    self.requests.push_back(s);
+    s->wake = self.wake;
+    self.requests.emplace(s.get(),s);
     // On EOF libevent detaches unfinished requests; on explicit connection
     // free it still owns the request. Never retain a dangling request pointer.
+    // Streaming responses keep reading for close detection, so this also
+    // reports a client that leaves an idle stream.
     evhttp_connection_set_closecb(r->evcon, [](evhttp_connection *, void *arg) {
-      auto &req = static_cast<exchange *>(arg)->req;
-      if (!req->evcon) evhttp_request_free(req);
-      req = nullptr;
+      auto s = static_cast<exchange *>(arg);
+      if (!s->req->evcon) evhttp_request_free(s->req);
+      s->req = nullptr;
+      s->notify();
     }, s.get());
     self.tasks.submit([s,f=self.handler]{ s->dispatch(f); });
   }
-  bool advance(State const &s, bool stop, bool peek) {
+  // Rearm a stream's alarm for its pending continuation.
+  static void alarm(evutil_socket_t, short, void *arg) { static_cast<exchange *>(arg)->notify(); }
+  void schedule(State const &s, event_base *base) {
+    if (!s->alarm) s->alarm = evtimer_new(base,alarm,s.get());
+    auto left = std::chrono::duration_cast<std::chrono::microseconds>(s->due - std::chrono::steady_clock::now());
+    auto us = std::max<int64_t>(left.count(), 0);
+    timeval tv{time_t(us / 1000000), suseconds_t(us % 1000000)};
+    evtimer_add(s->alarm,&tv);
+  }
+  // Refresh the byte budget whenever libevent has flushed a stream's output.
+  static void flushed(evhttp_connection *, void *arg) { static_cast<exchange *>(arg)->notify(); }
+  bool advance(State const &s, event_base *base, bool stop) {
     auto r = s->req;
     if (!s->id) {
       if (!r) return true;
@@ -294,13 +343,15 @@ struct server {
     }
     std::unique_lock lock(s->m);
     if (stop || !r) s->closed = true;
-    if (r && (s->overflow || (peek && disconnected(r)))) {
+    if (r && s->overflow) {
+      evhttp_connection_set_closecb(r->evcon,nullptr,nullptr);
+      s->req = nullptr;
       evhttp_connection_free(r->evcon);
       s->closed = true;
     } else if (r) {
       if (!s->pending.empty()) {
         evbuffer_add(r->output_buffer,s->pending.data(),s->pending.size());
-        evhttp_send_reply_chunk(r,r->output_buffer);
+        evhttp_send_reply_chunk_with_cb(r,r->output_buffer,flushed,s.get());
         s->pending.clear();
       }
       s->buffered = evbuffer_get_length(bufferevent_get_output(evhttp_connection_get_bufferevent(r->evcon)));
@@ -310,17 +361,21 @@ struct server {
         evhttp_send_reply_end(r);
       }
     }
-    if (!s->closed && !s->busy && s->timer && std::chrono::steady_clock::now() >= s->due) {
-      s->busy = true;
-      tasks.submit([s,f=std::move(s->timer)] {
-        try { f->call(); }
-        catch (...) {
-          s->log("timer");
-          std::lock_guard lock(s->m);
-          s->closed = true;
-        }
-        s->busy = false;
-      });
+    if (!s->closed && !s->busy && s->timer) {
+      if (std::chrono::steady_clock::now() < s->due) schedule(s,base);
+      else {
+        s->busy = true;
+        tasks.submit([s,f=std::move(s->timer)] {
+          try { f->call(); }
+          catch (...) {
+            s->log("timer");
+            std::lock_guard lock(s->m);
+            s->closed = true;
+          }
+          s->busy = false;
+          s->notify();
+        });
+      }
     }
     if (!s->closed || s->busy) return false;
     lock.unlock();
@@ -329,22 +384,45 @@ struct server {
     tasks.submit([s]{ s->run(false); });
     return true;
   }
-  void tick(event_base *base, bool stop) {
-    timeval timeout{0,int(std::chrono::microseconds(turn).count())};
+  void finish(State const &s) {
+    if (s->alarm) { event_free(s->alarm); s->alarm = nullptr; }
+    requests.erase(s.get());
+  }
+  // Advance only exchanges that a worker, timer or socket callback marked.
+  static void woken(evutil_socket_t, short, void *arg) {
+    auto &self = *static_cast<server *>(arg);
+    for (auto &s : self.wake->take()) {
+      s->queued = false;
+      if (self.requests.contains(s.get()) && self.advance(s,self.base,self.halting)) self.finish(s);
+    }
+  }
+  event_base *base = nullptr;
+  bool halting = false;
+  std::chrono::steady_clock::time_point deadline;
+  void dispatch_for(std::chrono::milliseconds ms) {
+    timeval timeout{0,int(std::chrono::microseconds(ms).count())};
     event_base_loopexit(base,&timeout);
     event_base_dispatch(base);
-    bool peek = ++turns % 10 == 0;
-    std::erase_if(requests,[&](State const &s){ return advance(s,stop,peek); });
   }
-  unsigned turns = 0;
-  std::chrono::steady_clock::time_point deadline;
-  void serve(evhttp *http, event_base *base, object_ref running) {
+  void serve(evhttp *http, event_base *ev, object_ref running) {
+    base = ev;
+    auto notice = event_new(base,wake->fd,EV_READ|EV_PERSIST,woken,this);
+    event_add(notice,nullptr);
     evhttp_set_gencb(http,accept,this);
-    while (jank::runtime::truthy(running.call())) tick(base,false);
+    // Work is event-driven; the timeout only bounds how long (running) goes unchecked.
+    while (jank::runtime::truthy(running.call())) dispatch_for(check);
     evhttp_set_gencb(http,nullptr,nullptr);
+    halting = true;
     deadline = std::chrono::steady_clock::now() + grace;
-    do { tick(base,true); } while (!requests.empty());
-    tick(base,true); // flush final chunk terminators before freeing sockets
+    // Shutdown is rare: sweep every exchange each turn until all are done.
+    do {
+      std::vector<State> all;
+      for (auto &[_,s] : requests) all.push_back(s);
+      for (auto &s : all) if (advance(s,base,true)) finish(s);
+      dispatch_for(turn);
+    } while (!requests.empty());
+    dispatch_for(turn); // flush final chunk terminators before freeing sockets
+    event_free(notice);
   }
 };
 inline volatile std::sig_atomic_t stopping = 0;
