@@ -89,6 +89,13 @@ with Popen(['spike/run', name, 'held'], stdin=PIPE, stdout=PIPE, text=True) as p
         s.close()
         results['idle disconnect (s)'] = wait_for(lambda: ended() > before)
 
+        # 2b. The same, but the app writes a heartbeat: a write may reveal the loss.
+        before = ended()
+        s = raw_get('/beat')
+        read_until(s, b':\n\n')
+        s.close()
+        results['disconnect seen by next write (s)'] = wait_for(lambda: ended() > before)
+
         # 3. Idle CPU with 200 held streams open.
         socks = []
         for _ in range(200):

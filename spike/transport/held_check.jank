@@ -3,6 +3,7 @@
 ;; /events   finite body
 ;; /late     held; a future pushes after 200 ms from another thread, then closes
 ;; /idle     held; nothing is ever sent, so only a disconnect or stop ends it
+;; /beat    held; a future writes a comment every 100 ms for 5 s
 ;; /ended    how many streams the transport has finished with
 (defn handler [{:keys [uri closed]}]
   (case uri
@@ -13,6 +14,13 @@
                                 (send "data: later\n\n")
                                 (close)))}
     "/idle" {:status 200 :body [":\n\n"] :on-open (fn [_ _] nil)}
+    "/beat" {:status 200 :body [":\n\n"]
+             :on-open (fn [send close]
+                        (future (loop [n 0]
+                                  (cpp/jank.runtime.sleep 100)
+                                  (when (and (< n 50) (send ":\n\n"))
+                                    (recur (inc n))))
+                                (close)))}
     "/ended" {:status 200 :body [(str closed)]}
     {:status 404 :body ["missing"]}))
 

@@ -1,6 +1,7 @@
 #include "held.hpp"
 #include <h2o.h>
 #include <arpa/inet.h>
+#include <csignal>
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
@@ -96,6 +97,9 @@ struct h2o_server : listener {
     for (auto &s : self.take_ready()) self.drain(s);
   }
   explicit h2o_server(int port) {
+    // h2o writes with plain write(): a peer that left kills the process unless SIGPIPE
+    // is ignored. That is process-wide state, which a library hosted in a REPL shouldn't own.
+    signal(SIGPIPE, SIG_IGN);
     int fd = ::socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
     int one = 1;
     setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
