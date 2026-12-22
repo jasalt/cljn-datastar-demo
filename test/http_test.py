@@ -202,6 +202,22 @@ with Popen(['target/probe'], stderr=PIPE) as proc:
     assert b'workers were detached' in proc.stderr.read()
     conn.close()
 
+# on-close waits for a callback that outlives the grace period.
+with Popen(['target/probe'], stdout=PIPE, stderr=PIPE) as proc:
+    for _ in range(100):
+        try:
+            conn = HTTPConnection('127.0.0.1', 18081, timeout=4)
+            conn.request('GET', '/late')
+            res = conn.getresponse()
+            break
+        except ConnectionRefusedError:
+            sleep(.05)
+    assert res.readline() == b'data: late\n'
+    proc.terminate()
+    out = proc.communicate(timeout=12)[0]
+    assert proc.returncode == 0 and out == b'on-open done\non-close\n', out
+    conn.close()
+
 
 def endpoint(signals):
     return '/hello-world?' + urlencode({'datastar': signals})

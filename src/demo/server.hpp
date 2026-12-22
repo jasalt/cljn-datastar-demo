@@ -170,6 +170,7 @@ struct exchange : std::enable_shared_from_this<exchange> {
   Root timer;
   std::chrono::steady_clock::time_point due;
   bool closed = false, overflow = false;
+  bool orphaned = false; // abandoned while busy: that worker runs on-close
   std::shared_ptr<wakeup> wake;
   std::atomic<bool> queued{false};
   event *alarm = nullptr; // loop-owned timer for `after`
@@ -240,8 +241,18 @@ struct exchange : std::enable_shared_from_this<exchange> {
       log(open ? "stream" : "on-close");
       std::lock_guard lock(m); closed = true;
     }
-    busy = false;
-    notify();
+    done();
+  }
+  // A stream callback returned. Callbacks of one stream never overlap.
+  void done() {
+    bool close_now;
+    {
+      std::lock_guard lock(m);
+      busy = false;
+      close_now = std::exchange(orphaned,false);
+    }
+    if (close_now) run(false);
+    else notify();
   }
 };
 using State = std::shared_ptr<exchange>;
@@ -413,17 +424,17 @@ struct server {
             std::lock_guard lock(s->m);
             s->closed = true;
           }
-          s->busy = false;
-          s->notify();
+          s->done();
         });
       }
     }
     // A callback that outlives the grace period would hold stop forever: abandon it.
     if (!s->closed || (s->busy && !(stop && std::chrono::steady_clock::now() >= deadline))) return false;
+    bool deferred = s->orphaned = s->busy;
     lock.unlock();
     { std::lock_guard guard(registry); streams.erase(s->id); }
     --active;
-    tasks->submit([s]{ s->run(false); });
+    if (!deferred) tasks->submit([s]{ s->run(false); });
     return true;
   }
   void finish(State const &s) {

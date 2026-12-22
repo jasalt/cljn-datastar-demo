@@ -23,7 +23,8 @@
   "A streaming body. `(on-open sse)` runs on the request's worker thread once
    headers are sent; the response stays open after it returns, until `(sse)`
    closes it, the client disconnects or the server stops. `(on-close sse)`
-   then runs on a worker, after on-open finishes.
+   then runs on a worker, after on-open finishes; it is skipped if the process
+   exits while a callback is still running.
 
    `sse` is one function per response, so it can be kept in sets:
    `(sse bytes)` queues a write and
