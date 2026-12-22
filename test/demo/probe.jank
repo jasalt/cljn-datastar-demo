@@ -56,6 +56,12 @@
                   d*/on-exception (fn [sse e {:keys [phase]}]
                                     (sse (str "data: " (name phase) " " (ex-message e) "\n\n"))
                                     (= phase :after))})
+    ;; Runtime errors such as this are native C++ exceptions, not jank objects.
+    "/handled-native" (d*/->sse-response req
+                        {d*/on-open (fn [sse] (inc "a"))
+                         d*/on-exception (fn [sse e _]
+                                           (sse (str "data: " (ex-message e) "\n\n"))
+                                           true)})
     "/sleepy" (do (cpp/jank.runtime.sleep 300) {:status 200 :body "finished"})
     "/untyped" {:status 200 :body (http/stream {:on-open (fn [sse] (sse "x") (sse))})}
     "/bad-status" {:status "teapot" :body "x"}

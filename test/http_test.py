@@ -82,6 +82,8 @@ with server('probe', 18081, probe_log) as port:
         assert res.getheader('X-Extra') == '1'
         assert res.getheader('Content-Type') == 'text/event-stream'
         assert res.read() == b'data: on-open open boom\n\ndata: after late boom\n\n'
+    with request(port, '/handled-native') as res:
+        assert res.read() == b"data: Can't increment a const char *.\n\n"
     with request(port, '/a%2Fb%20c') as res:
         assert ':uri "/a%2Fb%20c"' in res.read().decode()
     # No libevent default (text/html; charset=ISO-8859-1) for untyped bodies.

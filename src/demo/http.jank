@@ -41,12 +41,19 @@
   (let [data (ex-data e)]
     (throw (str (or (ex-message e) (pr-str e)) (when (seq data) (str " " (pr-str data)))))))
 
+(defn- handle [sse on-exception phase e]
+  (if on-exception
+    (when (on-exception sse e {:phase phase}) (sse))
+    (summarize e)))
+
+;; Runtime errors (e.g. a type mismatch) are C++ exceptions, so wrap their
+;; message; on-exception always gets something ex-message understands.
 (defn- guard [sse on-exception phase f]
   (try (f)
        (catch cpp/jank.runtime.object_ref e
-         (if on-exception
-           (when (on-exception sse e {:phase phase}) (sse))
-           (summarize e)))))
+         (handle sse on-exception phase e))
+       (catch cpp/std.exception e
+         (handle sse on-exception phase (ex-info (cpp/.what e) {})))))
 
 (defn- writer [id on-exception]
   (fn sse
