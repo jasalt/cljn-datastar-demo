@@ -65,3 +65,9 @@ Requires Python 3 and free loopback ports 8080 and 18091. These tests cover the 
 - This is a loopback demo. Blocking handlers still occupy workers and can delay shutdown. Browsers also limit concurrent HTTP/1.1 connections to one origin; a TLS reverse proxy such as Caddy can serve HTTP/2 to browsers.
 
 See the [libevent decision and measurements](docs/libevent.md) and [runnable transport comparison](spike/README.md). The previous server is tagged `blocking-httplib`.
+
+## License
+
+[MIT](LICENSE), the same as [cljn-datastar](https://github.com/jasalt/cljn-datastar)
+and [datastar-clojure](https://github.com/starfederation/datastar-clojure), whose
+Hello World example this demo follows. Its copyright notice is included.
