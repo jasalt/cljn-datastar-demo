@@ -7,7 +7,7 @@ Duplicate check: on 2026-12-21, GitHub searches of clojurenative/clojurenative f
 Related, closed: [#580](https://github.com/clojurenative/clojurenative/pull/580)
 (internal locking for lazy seqs), [#994](https://github.com/clojurenative/clojurenative/pull/994).
 
-Local context: `demo.http/locking` in this repo is the workaround. It is a macro
+Local context: `cljn-datastar.http/locking` in [cljn-datastar](https://github.com/jasalt/cljn-datastar) is the workaround. It is a macro
 over a boxed `std::mutex`, taking an explicit lock object rather than any value.
 
 Everything needed is in this directory. Run `./run.sh`, with `JANK=/path/to/jank`

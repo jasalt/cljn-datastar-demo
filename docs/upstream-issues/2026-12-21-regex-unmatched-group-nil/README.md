@@ -1,6 +1,6 @@
 # Regex: an unmatched optional group is `""` instead of `nil`
 
-Status: found 2026-12-21 while writing `demo.html`'s `:tag#id.class` parser in
+Status: found 2026-12-21 while writing `demo.html`'s (now `cljn-datastar.html`) `:tag#id.class` parser in
 cljn-datastar-demo; not reported yet.
 Upstream: [clojurenative/clojurenative issues](https://github.com/clojurenative/clojurenative/issues).
 Duplicate check: on 2026-12-21, GitHub searches of clojurenative/clojurenative for
@@ -11,7 +11,7 @@ issue about this. Related, closed: [#452](https://github.com/clojurenative/cloju
 (`re-find` vector constructor; different problem). Other local regex draft:
 `kmetia/docs/upstream-issues/2026-12-14-regex-quote-escapes` (`\Q...\E`; unrelated cause).
 
-Local context: `demo.html/parse-tag` wraps the groups in `not-empty` as a workaround.
+Local context: `cljn-datastar.html/parse-tag` wraps the groups in `not-empty` as a workaround.
 
 Everything needed is in this directory. Run `./run.sh`, with `JANK=/path/to/jank`
 if `jank` isn't on `PATH`. If babashka (`bb`) is installed, it also prints

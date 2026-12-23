@@ -1,5 +1,7 @@
 # Decision: use libevent for the Datastar server
 
+The server and SDK described here now live in [cljn-datastar](https://github.com/jasalt/cljn-datastar), which also runs on macOS and wakes its loop with a pipe instead of an eventfd. File names and measurements below are from before the move.
+
 All three [runnable spikes](../spike/README.md) passed live handler redefinition, stop/rebind, finite SSE and 50 idle sockets. libevent needs 23 native lines in the spike versus 59 for RESTinio and 82 for Beast. It alone loaded directly into this jank JIT without a compiled Asio adapter. Prefer the `cpp/` DSL, ordinary Ring maps and a stoppable `#'handler` listener over optimizing throughput. The historical design notes below describe alternatives, not requirements to implement all of them.
 
 ## Implementation checklist

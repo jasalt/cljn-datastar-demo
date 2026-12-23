@@ -1,8 +1,8 @@
 (ns demo.core
   (:require [clojure.string :as str]
-            [demo.datastar :as d*]
-            [demo.html :as h]
-            [demo.http :as http]))
+            [cljn-datastar.core :as d*]
+            [cljn-datastar.html :as h]
+            [cljn-datastar.http :as http]))
 
 (def style "
     body { margin: 0; background: #f5f4ed; color: #173c34; font: 1.1rem system-ui; }

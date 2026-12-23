@@ -3,13 +3,14 @@ set -euo pipefail
 cd "$(dirname "$0")"
 name=${1:-core}
 mkdir -p target
+datastar=$(./deps.sh)
 inc=$(pkg-config --variable=includedir libevent)
 lib=$(pkg-config --variable=libdir libevent)
 # RUNTIME_LIBS: colon-separated directories to link against and search first at run time.
-args=(-I src -I "$inc")
+args=(-I "$datastar" -I "$inc")
 IFS=: read -ra runtime <<<"${RUNTIME_LIBS:-}"
-for dir in "${runtime[@]}"; do args+=(-L "$dir"); done
-args+=(-L "$lib" -levent --module-path src:test)
+for dir in ${runtime[@]+"${runtime[@]}"}; do args+=(-L "$dir"); done
+args+=(-L "$lib" -levent --module-path "src:$datastar:test")
 if [[ $name == repl ]]; then
   # Compile each definition before concurrent requests can invoke it.
   exec "${JANK:-jank}" --eager "${args[@]}" repl
@@ -19,9 +20,9 @@ if [[ $name == test ]]; then
   exec "${JANK:-jank}" "${args[@]}" run-main "demo.${2:-unit}"
 fi
 # jank's module cache can miss header and some source edits; reset it on any change.
-if [[ ! -e target/sources.stamp ]] ||
-   [[ -n $(find build src test -newer target/sources.stamp \( -name build -o -name '*.hpp' -o -name '*.jank' \) -print -quit) ]]; then
+if [[ $(cat target/sources.stamp 2>/dev/null) != "$datastar" ]] ||
+   [[ -n $(find build deps.sh src test "$datastar" -newer target/sources.stamp \( -name build -o -name deps.sh -o -name '*.hpp' -o -name '*.jank' \) -print -quit) ]]; then
   rm -rf target/native-cache
-  touch target/sources.stamp
+  echo "$datastar" > target/sources.stamp
 fi
 "${JANK:-jank}" -O"${OPT:-0}" "${args[@]}" --build-dir target/native-cache compile "demo.$name" --name "$name"
