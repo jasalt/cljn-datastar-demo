@@ -4,7 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 url=https://github.com/jasalt/cljn-datastar
-rev=626acf6ee9f3be3e4f9296288332dc9adc7fd372
+rev=1c9372bcae3a692794488a87476a3e046c35e450
 dir=${CLJN_DATASTAR:-}
 if [[ -z $dir ]]; then
   dir=deps/cljn-datastar
